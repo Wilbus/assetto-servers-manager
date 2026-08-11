@@ -230,6 +230,10 @@ async def save_instance(request: Request, instance_id: str):
 
     errors = instance.adapter.validate(cfg, store.game_dir(instance))
     errors += store.port_conflicts(instance, cfg)
+    try:
+        errors += docker_ctl.host_port_conflicts(instance, cfg)
+    except DockerError:
+        pass  # a daemon problem is reported elsewhere; do not block the edit
     if errors:
         # Re-render with the user's edits intact so nothing typed is lost.
         return _render_edit(request, instance, cfg, errors=errors)
@@ -286,6 +290,7 @@ def lifecycle(instance_id: str, action: str):
         if action == "start":
             errors = instance.adapter.validate(cfg, store.game_dir(instance))
             errors += store.port_conflicts(instance, cfg)
+            errors += docker_ctl.host_port_conflicts(instance, cfg)
             if errors:
                 return RedirectResponse(
                     f"/instances/{instance_id}/edit", status_code=303)

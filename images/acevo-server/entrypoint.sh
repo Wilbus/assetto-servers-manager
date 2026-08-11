@@ -15,8 +15,9 @@ log () { echo "[entrypoint] $*"; }
 [ -f "$CONFIG" ] || { log "ERROR: no config at $CONFIG"; exit 1; }
 [ -f "$GAME_DIR/$EXE" ] || { log "ERROR: $EXE not found in $GAME_DIR"; exit 1; }
 
-# The upstream docker-wine entrypoint starts Xvfb with `nohup ... &` and execs
-# immediately, so the X socket is usually not up yet when we get here.
+# The server is headless: no Xvfb, no xrdp, no X server of any kind. If someone
+# re-enables Xvfb, wait for its socket -- the upstream docker-wine entrypoint
+# starts it with `nohup ... &` and execs immediately, so it races.
 if [ "${USE_XVFB:-no}" = "yes" ]; then
     socket="/tmp/.X11-unix/X${DISPLAY#:}"
     for _ in $(seq 1 50); do

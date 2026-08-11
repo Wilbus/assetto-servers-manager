@@ -1,0 +1,87 @@
+# ---------------------------------------------------------------------------
+# Secrets
+# ---------------------------------------------------------------------------
+# .env holds ADMIN_PASSWORD and the Steam account credentials.
+.env
+.env.local
+.env.*.local
+*.env
+!.env.example
+
+# Anything obviously key-shaped, in case one is ever dropped in here.
+*.pem
+*.key
+*.p12
+*.pfx
+secrets/
+
+# ---------------------------------------------------------------------------
+# Runtime state
+# ---------------------------------------------------------------------------
+# Each instance's server_launcher.json contains its admin password, and
+# results/ and logs/ are pure runtime output. Keep the directory, ignore
+# everything in it, so a fresh clone gets a data dir owned by the cloning user
+# rather than one Docker creates as root.
+/data/*
+!/data/.gitkeep
+
+# ---------------------------------------------------------------------------
+# Steam libraries and game files
+# ---------------------------------------------------------------------------
+# A library normally lives outside the repo, but ignore it here too in case
+# STEAM_LIBRARY_DIR is ever pointed inside the tree.
+/library/
+/steam/
+steamapps/
+steamcmd/
+steamcmd-home/
+*.acf
+*.kspkg
+*.vdf
+steamcmd_linux.tar.gz
+
+# Wine prefixes and crash dumps
+.wine/
+dumps/
+*.dmp
+
+# ---------------------------------------------------------------------------
+# Python
+# ---------------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.tox/
+
+# ---------------------------------------------------------------------------
+# Editors and OS
+# ---------------------------------------------------------------------------
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# ---------------------------------------------------------------------------
+# Scratch
+# ---------------------------------------------------------------------------
+*.log
+*.tmp
+*.orig
+*.rej
+/tmp/
+scratch/

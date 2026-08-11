@@ -113,17 +113,30 @@ class DockerController:
 
         existing = self.find(instance)
         if existing is not None:
-            if not recreate:
+            # Port bindings are fixed when the container is created, so a container
+            # whose ports no longer match the config is never what the caller
+            # wants: starting it would publish the old ports and, worse, report a
+            # conflict on a port the user has already changed away from.
+            if not recreate and not self._ports_changed(existing, instance, cfg):
                 return existing
             if existing.status == "running":
                 existing.stop(timeout=30)
             existing.remove(force=True)
 
         host_game_dir = self.store.host_game_dir(instance)
-        ports = {}
-        for spec in adapter.ports(cfg):
-            # 1:1 mapping: the server advertises its own port, so remapping breaks it.
-            ports[f"{spec.port}/{spec.protocol}"] = spec.port
+
+        # Host networking, not published ports. Going through Docker's NAT
+        # (docker-proxy) breaks the AC EVO backend's UDP reachability probe: the
+        # server registers, the backend cannot reach it by UDP, and it sends a
+        # shutdown command that aborts the process with a crash dump. Verified
+        # both ways -- identical RANKED config fails under -p and succeeds under
+        # --network host. Ports are still 1:1 because the game binds them directly.
+        netmode = {}
+        if instance.network_mode == "host":
+            netmode["network_mode"] = "host"
+        else:
+            netmode["ports"] = {f"{s.port}/{s.protocol}": s.port
+                                for s in adapter.ports(cfg)}
 
         try:
             return self.client.containers.create(
@@ -131,7 +144,7 @@ class DockerController:
                 name=self.container_name(instance),
                 detach=True,
                 environment=adapter.container_env(cfg, host_game_dir),
-                ports=ports,
+                **netmode,
                 volumes={
                     self.store.host_library(instance): {
                         "bind": self.store.host_library(instance), "mode": "ro"},
@@ -158,7 +171,9 @@ class DockerController:
             raise DockerError(_explain(exc)) from exc
 
     def start(self, instance: Instance, cfg: dict) -> None:
-        container = self.find(instance) or self.create(instance, cfg)
+        # create() rebuilds the container if its published ports have drifted from
+        # the config, so this always starts something that matches what is saved.
+        container = self.create(instance, cfg)
         try:
             container.start()
         except APIError as exc:
@@ -204,10 +219,56 @@ class DockerController:
         return container is not None and self._ports_changed(container, instance, cfg)
 
     def _ports_changed(self, container, instance: Instance, cfg: dict) -> bool:
-        current = set(
-            (container.attrs.get("HostConfig", {}).get("PortBindings") or {}).keys())
+        """Whether the container must be rebuilt rather than merely restarted."""
+        host_config = container.attrs.get("HostConfig", {})
+        running_host_net = host_config.get("NetworkMode") == "host"
+        wants_host_net = instance.network_mode == "host"
+
+        if running_host_net != wants_host_net:
+            return True  # switching modes always needs a new container
+        if wants_host_net:
+            # Nothing is published in host mode, so a port edit only needs a
+            # restart: the entrypoint regenerates the args and the game rebinds.
+            return False
+
+        current = set((host_config.get("PortBindings") or {}).keys())
         wanted = {spec.key for spec in instance.adapter.ports(cfg)}
         return current != wanted
+
+    def host_port_conflicts(self, instance: Instance, cfg: dict) -> list[str]:
+        """Ports wanted by this config that another *container* already holds.
+
+        Under host networking Docker no longer refuses to start on a collision --
+        the game just fails to bind and carries on half-working -- so the check
+        Docker used to do for us has to happen here. This sees any container on
+        the daemon, not only managed ones, which is what catches the likes of
+        Jenkins on 8080.
+        """
+        wanted = {spec.key: spec for spec in instance.adapter.ports(cfg)}
+        mine = self.container_name(instance)
+        problems: list[str] = []
+
+        try:
+            containers = self.client.containers.list()
+        except APIError:
+            return problems
+
+        for container in containers:
+            if container.name == mine:
+                continue
+            host_config = container.attrs.get("HostConfig", {})
+            taken: set[str] = set()
+            for key, bindings in (host_config.get("PortBindings") or {}).items():
+                proto = key.split("/")[-1]
+                for binding in bindings or []:
+                    if binding.get("HostPort"):
+                        taken.add(f"{binding['HostPort']}/{proto}")
+            for key in wanted:
+                if key in taken:
+                    problems.append(
+                        f"Port {key} is already published by container "
+                        f"{container.name!r}")
+        return problems
 
     # -- logs ----------------------------------------------------------------
 

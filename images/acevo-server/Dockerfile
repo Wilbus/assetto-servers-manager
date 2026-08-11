@@ -19,14 +19,17 @@ RUN apt-get update \
         python3 \
     && rm -rf /var/lib/apt/lists/*
 
+# The dedicated server is a console application: it never opens a window, so it
+# needs neither an X server nor a remote desktop. Both are explicitly disabled
+# rather than merely left at their defaults, and wine is pointed at the null
+# display driver so it does not try to reach an X server that is not there.
 ENV WINEDEBUG=-all \
     WINEPREFIX=/home/wineuser/.wine \
     DBUS_FATAL_WARNINGS=0 \
-    USE_XVFB=yes \
-    XVFB_SERVER=:95 \
-    XVFB_SCREEN=0 \
-    XVFB_RESOLUTION=320x240x8 \
-    DISPLAY=:95 \
+    USE_XVFB=no \
+    RDP_SERVER=no \
+    DISPLAY= \
+    WINEDLLOVERRIDES=winex11.drv=d \
     CONFIG=/config/server_launcher.json
 
 COPY shared/acevo_args.py /opt/acevo/acevo_args.py

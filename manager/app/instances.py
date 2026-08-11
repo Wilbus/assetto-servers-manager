@@ -35,6 +35,10 @@ class Instance:
     created: str
     autostart: bool = False
     steam_library: str | None = None  # host path; None means the default library
+    # "host" or "bridge". Host networking is the default because the AC EVO
+    # backend's UDP reachability probe fails through Docker's NAT publishing --
+    # see docker_ctl.create(). Bridge is kept for games that do not care.
+    network_mode: str = "host"
     meta: dict = field(default_factory=dict)
 
     @property
@@ -49,6 +53,7 @@ class Instance:
             "created": self.created,
             "autostart": self.autostart,
             "steam_library": self.steam_library,
+            "network_mode": self.network_mode,
             **self.meta,
         }
 
@@ -88,7 +93,8 @@ class InstanceStore:
         if not path.is_file():
             raise InstanceError(f"No such instance: {instance_id}")
         meta = json.loads(path.read_text())
-        known = {"id", "name", "game", "created", "autostart", "steam_library"}
+        known = {"id", "name", "game", "created", "autostart", "steam_library",
+                 "network_mode"}
         return Instance(
             id=meta.get("id", instance_id),
             name=meta.get("name", instance_id),
@@ -96,6 +102,7 @@ class InstanceStore:
             created=meta.get("created", ""),
             autostart=bool(meta.get("autostart", False)),
             steam_library=meta.get("steam_library") or None,
+            network_mode=meta.get("network_mode") or "host",
             meta={k: v for k, v in meta.items() if k not in known},
         )
 

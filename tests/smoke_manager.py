@@ -112,7 +112,7 @@ form = {
     "Server.MaxPlayers": "30",
     "Server.SelectedServerTypeValue": "MultiplayerServerListSessionType_RANKED",
     "Server.SelectedTuningTypeValue": "TuningAllowed",
-    "Server.TcpPort": "9700", "Server.UdpPort": "9700", "Server.HttpPort": "8081",
+    "Server.TcpPort": "9750", "Server.UdpPort": "9750", "Server.HttpPort": "8750",
     "Server.AdminPassword": "secret", "Server.DriverPassword": "",
     "Server.SpectatorPassword": "",
     "Event.SelectedSessionTypeValue": "GameModeType_PRACTICE",
@@ -215,25 +215,25 @@ r = client.post("/instances/new", data={"name": "Second", "game": "acevo",
 second_id = r.headers["location"].split("/")[2]
 second = store.get(second_id)
 second_cfg = store.load_config(second)
-second_cfg["Server"]["TcpPort"] = 9700
-second_cfg["Server"]["UdpPort"] = 9700
-second_cfg["Server"]["HttpPort"] = 8081
+second_cfg["Server"]["TcpPort"] = 9750
+second_cfg["Server"]["UdpPort"] = 9750
+second_cfg["Server"]["HttpPort"] = 8750
 conflicts = store.port_conflicts(second, second_cfg)
 check("port conflict detected", len(conflicts) >= 1, conflicts)
 check("conflict names the other instance",
       any("COTA Practice" in c for c in conflicts), conflicts)
 
-second_cfg["Server"]["TcpPort"] = 9701
-second_cfg["Server"]["UdpPort"] = 9701
-second_cfg["Server"]["HttpPort"] = 8082
+second_cfg["Server"]["TcpPort"] = 9751
+second_cfg["Server"]["UdpPort"] = 9751
+second_cfg["Server"]["HttpPort"] = 8751
 check("distinct ports do not conflict",
       store.port_conflicts(second, second_cfg) == [])
 
 # --- ports() dedupe ---------------------------------------------------------
-specs = adapter.ports({"Server": {"TcpPort": 9700, "UdpPort": 9700,
-                                  "HttpPort": 8081}})
+specs = adapter.ports({"Server": {"TcpPort": 9750, "UdpPort": 9750,
+                                  "HttpPort": 8750}})
 check("tcp+udp same number kept separate, http distinct",
-      sorted(s.key for s in specs) == ["8081/tcp", "9700/tcp", "9700/udp"],
+      sorted(s.key for s in specs) == ["8750/tcp", "9750/tcp", "9750/udp"],
       [s.key for s in specs])
 
 # --- list page --------------------------------------------------------------
