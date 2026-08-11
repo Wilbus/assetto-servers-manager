@@ -1,0 +1,37 @@
+# Only the manager is a long-running service. Server containers are created by the
+# manager at runtime from the acevo-server image, one per instance, and are
+# therefore deliberately not declared here.
+#
+# Build the images first with ./build.sh, or by hand:
+#     docker build -t acevo-server:latest -f images/acevo-server/Dockerfile .
+#     docker build -t acevo-manager:latest -f manager/Dockerfile .
+
+services:
+  manager:
+    build:
+      context: .
+      dockerfile: manager/Dockerfile
+    image: acevo-manager:latest
+    container_name: acevo-manager
+    restart: unless-stopped
+    ports:
+      - "${MANAGER_BIND:-127.0.0.1}:${MANAGER_PORT:-8080}:8080"
+    volumes:
+      # Root-equivalent on the host. Do not expose this service to the internet.
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./data:/data
+      # Read-write: the manager owns steamcmd and installs. Server containers get
+      # this same directory read-only.
+      - ${STEAM_LIBRARY_DIR:?set STEAM_LIBRARY_DIR in .env}:/library
+    environment:
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?set ADMIN_PASSWORD in .env}
+      SESSION_SECRET: ${SESSION_SECRET:-}
+      STEAM_USER: ${STEAM_USER:-}
+      STEAM_PASS: ${STEAM_PASS:-}
+      SERVER_IMAGE: ${SERVER_IMAGE:-acevo-server:latest}
+      DATA_DIR: /data
+      LIBRARY_DIR: /library
+      # Host paths: the manager creates *sibling* containers on the host daemon,
+      # so every bind source it declares must be a path as the host sees it.
+      HOST_DATA_DIR: ${PWD}/data
+      HOST_LIBRARY_DIR: ${STEAM_LIBRARY_DIR}

@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-head"><h1>New server</h1></div>
+
+<form class="card form" method="post" action="/instances/new">
+  {% if error %}<p class="error">{{ error }}</p>{% endif %}
+
+  <label for="name">Name</label>
+  <input id="name" name="name" required autofocus placeholder="COTA practice">
+  <p class="hint">Used for the directory and container name.</p>
+
+  <label for="game">Game</label>
+  <select id="game" name="game">
+    {% for key, adapter in games.items() %}
+      <option value="{{ key }}" {% if key == default_game %}selected{% endif %}>
+        {{ adapter.display_name }}</option>
+    {% endfor %}
+  </select>
+
+  <label for="steam_library">Steam library (optional)</label>
+  <input id="steam_library" name="steam_library" placeholder="{{ library }}">
+  <p class="hint">Leave blank to use the default library. An override must live
+    under the same mounted parent directory so the manager can read it too.</p>
+
+  <div class="actions">
+    <button type="submit" class="primary">Create</button>
+    <a class="button" href="/">Cancel</a>
+  </div>
+</form>
+{% endblock %}

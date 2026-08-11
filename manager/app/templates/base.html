@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Game Server Manager{% endblock %}</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/htmx.min.js" defer></script>
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="/">Game&nbsp;Servers</a>
+  <nav>
+    <a href="/">Instances</a>
+    <a href="/steam">Steam</a>
+  </nav>
+  <form method="post" action="/logout" class="right">
+    <button class="link" type="submit">Sign out</button>
+  </form>
+</header>
+
+<main>
+  {% block content %}{% endblock %}
+</main>
+</body>
+</html>

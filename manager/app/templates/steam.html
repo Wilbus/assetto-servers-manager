@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}Steam{% endblock %}
+{% block content %}
+<div class="page-head"><h1>Steam</h1></div>
+
+<p class="muted">Library: <code>{{ library }}</code></p>
+
+{% if not have_credentials %}
+  <p class="error">
+    No Steam account configured. Set <code>STEAM_USER</code> and
+    <code>STEAM_PASS</code> in <code>.env</code> — the dedicated server is
+    licence-gated, so anonymous login will not work.
+  </p>
+{% endif %}
+
+{% for entry in libraries %}
+<div class="card">
+  <h2>{{ entry.adapter.display_name }}</h2>
+  <dl class="facts">
+    <div><dt>App ID</dt><dd class="mono">{{ entry.adapter.app_id }}</dd></div>
+    <div><dt>Installed</dt><dd>{{ "yes" if entry.installed else "no" }}</dd></div>
+    <div><dt>Path</dt><dd class="mono">{{ entry.game_dir }}</dd></div>
+  </dl>
+  <form method="post" action="/steam/install" class="actions">
+    <input type="hidden" name="game" value="{{ entry.adapter.key }}">
+    <label class="inline"><input type="checkbox" name="verify_files" value="1" checked>
+      Validate files</label>
+    <button type="submit" class="primary" {% if not have_credentials %}disabled{% endif %}>
+      {{ "Update" if entry.installed else "Install" }}
+    </button>
+  </form>
+</div>
+{% endfor %}
+
+<div class="card" id="job" hx-get="/steam/job" hx-trigger="every 2s" hx-swap="innerHTML">
+  {% include "_job.html" %}
+</div>
+{% endblock %}

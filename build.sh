@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Build the two images this project owns.
+#
+# The Wine base comes from the published upstream image by default, so this repo
+# builds on a clean checkout with no external checkout required. To build the base
+# yourself from scottyhardy/docker-wine's repo instead:
+#
+#     WINE_CONTEXT=/path/to/docker-wine ./build.sh
+set -euo pipefail
+
+cd "$(dirname "$0")"
+
+BASE_IMAGE="${BASE_IMAGE:-scottyhardy/docker-wine}"
+BASE_TAG="${BASE_TAG:-latest}"
+
+if [ -n "${WINE_CONTEXT:-}" ]; then
+    if [ ! -d "$WINE_CONTEXT" ]; then
+        echo "ERROR: WINE_CONTEXT=$WINE_CONTEXT is not a directory" >&2
+        exit 1
+    fi
+    echo "==> docker-wine:latest (from $WINE_CONTEXT)"
+    docker build -t docker-wine:latest "$WINE_CONTEXT"
+    BASE_IMAGE="docker-wine"
+    BASE_TAG="latest"
+fi
+
+echo "==> acevo-server:latest (base: ${BASE_IMAGE}:${BASE_TAG})"
+docker build \
+    --build-arg "BASE_IMAGE=${BASE_IMAGE}" \
+    --build-arg "BASE_TAG=${BASE_TAG}" \
+    -t acevo-server:latest -f images/acevo-server/Dockerfile .
+
+echo "==> acevo-manager:latest"
+docker build -t acevo-manager:latest -f manager/Dockerfile .
+
+echo
+echo "Done. Next: cp .env.example .env, edit it, then: docker compose up -d"

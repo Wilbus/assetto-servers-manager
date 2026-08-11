@@ -1,0 +1,105 @@
+"""Process configuration, all from the environment.
+
+The one subtlety here is host-vs-container paths. The manager creates *sibling*
+containers on the host's Docker daemon, so every bind mount it declares must use a
+path as the host sees it -- while the manager's own reads go through its own mounts.
+Both views are kept side by side rather than derived from each other.
+"""
+
+from __future__ import annotations
+
+import os
+import secrets
+from dataclasses import dataclass
+from pathlib import Path
+
+
+def _env(name: str, default: str | None = None) -> str:
+    value = os.environ.get(name, default)
+    if value is None:
+        raise RuntimeError(f"required environment variable {name} is not set")
+    return value
+
+
+@dataclass(frozen=True)
+class Settings:
+    # Manager-side paths (what this process opens).
+    data_dir: Path
+    library_dir: Path
+
+    # Host-side paths (what gets handed to the Docker daemon as bind sources).
+    host_data_dir: str
+    host_library_dir: str
+
+    admin_password: str
+    session_secret: str
+    session_max_age: int
+
+    steam_user: str
+    steam_pass: str
+
+    server_image: str
+    container_prefix: str
+    # uid the game runs as inside its container; instance dirs are chowned to it so
+    # the server can write results. 1010 is docker-wine's wineuser.
+    server_uid: int
+
+    @property
+    def instances_dir(self) -> Path:
+        return self.data_dir / "instances"
+
+    def host_instance_dir(self, instance_id: str) -> str:
+        """Bind source for an instance's config directory, as the host sees it."""
+        return f"{self.host_data_dir.rstrip('/')}/instances/{instance_id}"
+
+    def to_host_library(self, library: Path | str) -> str:
+        """Translate a manager-visible library path back to its host path.
+
+        Libraries other than the default are expected to live *under* the mounted
+        parent, so this is a prefix swap rather than a lookup table.
+        """
+        library = str(library).rstrip("/")
+        base = str(self.library_dir).rstrip("/")
+        if library == base:
+            return self.host_library_dir.rstrip("/")
+        if library.startswith(base + "/"):
+            return self.host_library_dir.rstrip("/") + library[len(base):]
+        # Already a host path (e.g. read straight out of instance.json).
+        return library
+
+    def to_local_library(self, library: Path | str) -> Path:
+        """Inverse of to_host_library: a host path as this process should open it."""
+        library = str(library).rstrip("/")
+        base = self.host_library_dir.rstrip("/")
+        if library == base:
+            return self.library_dir
+        if library.startswith(base + "/"):
+            return Path(str(self.library_dir).rstrip("/") + library[len(base):])
+        return Path(library)
+
+
+def load_settings() -> Settings:
+    data_dir = Path(_env("DATA_DIR", "/data"))
+    library_dir = Path(_env("LIBRARY_DIR", "/library"))
+
+    session_secret = os.environ.get("SESSION_SECRET") or ""
+    if not session_secret:
+        # Usable out of the box, but every restart invalidates existing sessions.
+        session_secret = secrets.token_urlsafe(32)
+        print("WARNING: SESSION_SECRET unset, generated an ephemeral one; "
+              "logins will not survive a restart")
+
+    return Settings(
+        data_dir=data_dir,
+        library_dir=library_dir,
+        host_data_dir=_env("HOST_DATA_DIR", str(data_dir)),
+        host_library_dir=_env("HOST_LIBRARY_DIR", str(library_dir)),
+        admin_password=_env("ADMIN_PASSWORD"),
+        session_secret=session_secret,
+        session_max_age=int(os.environ.get("SESSION_MAX_AGE", "86400")),
+        steam_user=os.environ.get("STEAM_USER", ""),
+        steam_pass=os.environ.get("STEAM_PASS", ""),
+        server_image=os.environ.get("SERVER_IMAGE", "acevo-server:latest"),
+        container_prefix=os.environ.get("CONTAINER_PREFIX", "acevo"),
+        server_uid=int(os.environ.get("SERVER_UID", "1010")),
+    )

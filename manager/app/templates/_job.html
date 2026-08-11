@@ -1,0 +1,31 @@
+{% if not job %}
+  <h2>steamcmd</h2>
+  <p class="muted">No Steam job has run yet.</p>
+{% else %}
+  <h2>{{ job.title }}
+    {% if job.finished %}
+      <span class="badge {{ 'running' if job.exit_code == 0 else 'failed' }}">
+        exit {{ job.exit_code }}</span>
+    {% else %}
+      <span class="badge running">running</span>
+    {% endif %}
+  </h2>
+
+  {% if job.needs_guard %}
+    <form method="post" action="/steam/guard" class="guard">
+      <p class="warn"><strong>Steam Guard code required.</strong>
+        Check your email or authenticator app.</p>
+      <label for="code">Code</label>
+      <input id="code" name="code" autocomplete="one-time-code" autofocus required>
+      <button type="submit" class="primary">Submit</button>
+    </form>
+  {% endif %}
+
+  <pre class="log short">{{ job.snapshot() | join("\n") }}</pre>
+
+  {% if not job.finished %}
+    <form method="post" action="/steam/cancel" class="actions">
+      <button type="submit" class="danger">Cancel</button>
+    </form>
+  {% endif %}
+{% endif %}

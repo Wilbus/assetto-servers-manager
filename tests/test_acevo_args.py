@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Regression test for the launch-argument encoder.
+
+`known_good_cmdline.txt` holds the -serverconfig/-seasondefinition blobs that the
+stock ServerLauncher.exe produced for `server_launcher_practice.json`. It is the
+only ground truth we have for the wire format, so any change to acevo_args.py has
+to keep reproducing it byte for byte.
+
+Run:  python3 tests/test_acevo_args.py
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "shared"))
+
+import acevo_args  # noqa: E402
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+
+
+def test_matches_launcher_output() -> None:
+    launcher = acevo_args.load_launcher(FIXTURES / "server_launcher_practice.json")
+    docs = acevo_args.build_documents(launcher)
+    rc = acevo_args.verify(FIXTURES / "known_good_cmdline.txt", docs)
+    assert rc == 0, "generated blobs no longer match the launcher-produced ones"
+
+
+def test_roundtrip() -> None:
+    launcher = acevo_args.load_launcher(FIXTURES / "server_launcher_practice.json")
+    for doc in acevo_args.build_documents(launcher).values():
+        blob = acevo_args.encode_blob(doc)
+        assert acevo_args.decode_blob(blob) == acevo_args.to_json_bytes(doc)
+
+
+def test_argv_shape() -> None:
+    launcher = acevo_args.load_launcher(FIXTURES / "server_launcher_practice.json")
+    argv = acevo_args.build_launch_args(launcher)
+    assert argv[0] == "-serverconfig" and argv[2] == "-seasondefinition"
+    assert len(argv) == 4
+    # The entrypoint splits on newlines, so a blob must never contain one.
+    assert not any("\n" in a for a in argv)
+
+
+def test_practice_emits_only_practice_session() -> None:
+    launcher = acevo_args.load_launcher(FIXTURES / "server_launcher_practice.json")
+    season = acevo_args.build_season_definition(launcher)
+    prefixes = {k.split("_")[0] for k in season["game_config"]}
+    assert prefixes == {"practice"}, prefixes
+
+
+def test_fixtures_carry_no_real_credentials() -> None:
+    """The fixtures are committed, so they must not contain a usable password.
+
+    The blob is still genuine launcher output for every other field -- only
+    admin_password was substituted, byte-for-byte, inside the decoded payload.
+    """
+    placeholder = "REDACTED-TEST-PASSWORD"
+    launcher = acevo_args.load_launcher(FIXTURES / "server_launcher_practice.json")
+    server = launcher["Server"]
+    assert server["AdminPassword"] == placeholder, server["AdminPassword"]
+    assert not server["DriverPassword"] and not server["SpectatorPassword"]
+
+    import json as _json
+    import re as _re
+    text = (FIXTURES / "known_good_cmdline.txt").read_text()
+    for blob in _re.findall(r"-\w+\s+(\S+)", text):
+        doc = _json.loads(acevo_args.decode_blob(blob))
+        assert doc.get("admin_password", placeholder) == placeholder
+
+
+def _race_weekend() -> dict:
+    launcher = acevo_args.load_launcher(FIXTURES / "server_launcher_practice.json")
+    launcher["Event"]["SelectedSessionTypeValue"] = "GameModeType_RACE_WEEKEND"
+    return launcher
+
+
+def test_qualify_prefix_not_qualifying() -> None:
+    """The launcher block is QualifyingSession but the protobuf field is qualify_*.
+
+    Emitting qualifying_* makes the server reject the season definition with
+    "Cannot find field" and then crash, so this is not cosmetic.
+    """
+    season = acevo_args.build_season_definition(_race_weekend())
+    keys = season["game_config"]
+    assert "qualify_max_wait_to_box" in keys
+    assert not any(k.startswith("qualifying") for k in keys), \
+        [k for k in keys if k.startswith("qualifying")]
+
+
+def test_race_weekend_field_names_exist_in_schema() -> None:
+    """Every emitted field must be one the server actually declares."""
+    allowed_prefixes = ("practice_", "qualify_", "warmup_", "race_")
+    known = {
+        "practice_duration", "practice_time_of_day", "practice_max_wait_to_box",
+        "practice_overtime_waiting_next_session",
+        "qualify_duration", "qualify_time_of_day", "qualify_max_wait_to_box",
+        "qualify_overtime_waiting_next_session",
+        "warmup_duration", "warmup_time_of_day", "warmup_max_wait_to_box",
+        "warmup_overtime_waiting_next_session",
+        "race_duration", "race_duration_type", "race_time_of_day",
+        "race_max_wait_to_box", "race_overtime_waiting_next_session",
+    }
+    season = acevo_args.build_season_definition(_race_weekend())
+    for key in season["game_config"]:
+        assert key.startswith(allowed_prefixes), key
+        assert key in known, f"{key} is not a field AssettoCorsaEVOServer.exe declares"
+
+
+def test_lap_limited_race_uses_duration_type() -> None:
+    """There is no race_laps field; laps ride on race_duration + race_duration_type."""
+    launcher = _race_weekend()
+    launcher["Sessions"]["RaceSession"]["forceTimeDuration"] = False
+    launcher["Sessions"]["RaceSession"]["Duration"] = 12
+    cfg = acevo_args.build_season_definition(launcher)["game_config"]
+    assert "race_laps" not in cfg
+    assert cfg["race_duration"] == 12
+    assert cfg["race_duration_type"] == acevo_args.DURATION_LAPS
+
+    launcher["Sessions"]["RaceSession"]["forceTimeDuration"] = True
+    cfg = acevo_args.build_season_definition(launcher)["game_config"]
+    assert cfg["race_duration_type"] == acevo_args.DURATION_TIME
+
+
+if __name__ == "__main__":
+    failures = 0
+    for name, fn in sorted(globals().items()):
+        if not name.startswith("test_"):
+            continue
+        try:
+            fn()
+            print(f"PASS {name}")
+        except AssertionError as exc:
+            failures += 1
+            print(f"FAIL {name}: {exc}")
+    sys.exit(1 if failures else 0)

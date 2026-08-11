@@ -1,0 +1,50 @@
+{% for row in rows %}
+{% set instance = row.instance %}
+<article class="card instance">
+  <div class="instance-head">
+    <div>
+      <h2>{{ instance.name }}</h2>
+      <p class="muted mono">{{ instance.id }} · {{ instance.adapter.display_name }}</p>
+    </div>
+    {% if row.status %}
+      <span class="badge {{ row.status.badge }}">
+        {{ row.status.badge }}
+        {%- if row.status.exit_code %} ({{ row.status.exit_code }}){% endif %}
+      </span>
+    {% else %}
+      <span class="badge failed" title="{{ row.error }}">docker error</span>
+    {% endif %}
+  </div>
+
+  {% if row.error %}<p class="error">{{ row.error }}</p>{% endif %}
+
+  <dl class="facts">
+    {% for key, value in row.summary.items() %}
+      <div><dt>{{ key }}</dt><dd>{{ value }}</dd></div>
+    {% endfor %}
+    <div>
+      <dt>Ports</dt>
+      <dd class="mono">
+        {% for spec in row.ports %}{{ spec.port }}/{{ spec.protocol }}{% if not loop.last %} {% endif %}{% endfor %}
+      </dd>
+    </div>
+  </dl>
+
+  <div class="actions">
+    {% if row.status and row.status.running %}
+      <form method="post" action="/instances/{{ instance.id }}/stop">
+        <button type="submit">Stop</button></form>
+      <form method="post" action="/instances/{{ instance.id }}/restart">
+        <button type="submit">Restart</button></form>
+    {% else %}
+      <form method="post" action="/instances/{{ instance.id }}/start">
+        <button type="submit" class="primary">Start</button></form>
+    {% endif %}
+    <a class="button" href="/instances/{{ instance.id }}/edit">Edit</a>
+    <a class="button" href="/instances/{{ instance.id }}/logs">Logs</a>
+    <form method="post" action="/instances/{{ instance.id }}/delete"
+          onsubmit="return confirm('Delete {{ instance.name }}? The container and its config directory are removed. Game files are untouched.')">
+      <button type="submit" class="danger">Delete</button></form>
+  </div>
+</article>
+{% endfor %}

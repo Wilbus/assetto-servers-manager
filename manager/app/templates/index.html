@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-head">
+  <h1>Instances</h1>
+  <a class="button primary" href="/instances/new">New server</a>
+</div>
+
+<p class="muted">Steam library: <code>{{ library }}</code></p>
+
+{% if not rows %}
+  <div class="card empty">
+    <p>No servers yet.</p>
+    <p class="muted">Create one, then install the game from the Steam tab if you
+      have not already.</p>
+  </div>
+{% else %}
+  <div id="rows" hx-get="/instances/rows" hx-trigger="every 5s" hx-swap="innerHTML">
+    {% include "_rows.html" %}
+  </div>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}{{ instance.name }} — logs{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>{{ instance.name }} — logs</h1>
+    <p class="muted mono">{{ instance.id }}</p>
+  </div>
+  <div class="actions">
+    <label class="inline"><input type="checkbox" id="follow" checked> Follow</label>
+    <a class="button" href="/instances/{{ instance.id }}/edit">Edit</a>
+    <a class="button" href="/">Back</a>
+  </div>
+</div>
+
+<pre id="log" class="log">{{ initial }}</pre>
+
+<script>
+(function () {
+  const log = document.getElementById('log');
+  const follow = document.getElementById('follow');
+  const source = new EventSource('/instances/{{ instance.id }}/logs/stream');
+
+  source.onmessage = function (event) {
+    log.textContent += event.data + '\n';
+    // Trim so a long-running server does not grow the DOM without bound.
+    if (log.textContent.length > 400000) {
+      log.textContent = log.textContent.slice(-300000);
+    }
+    if (follow.checked) log.scrollTop = log.scrollHeight;
+  };
+  source.onerror = function () {
+    log.textContent += '\n[stream closed — reload to reconnect]\n';
+    source.close();
+  };
+  log.scrollTop = log.scrollHeight;
+})();
+</script>
+{% endblock %}
