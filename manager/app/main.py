@@ -12,6 +12,7 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI, Form, Request
 from fastapi.responses import (
+    FileResponse,
     HTMLResponse,
     PlainTextResponse,
     RedirectResponse,
@@ -86,6 +87,12 @@ def _rows() -> list[dict]:
 @app.get("/healthz", response_class=PlainTextResponse)
 def healthz() -> str:
     return "ok"
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon() -> FileResponse:
+    """Browsers ask for this at the root regardless of the <link> tags."""
+    return FileResponse(HERE / "static" / "favicon.ico")
 
 
 @app.get("/login", response_class=HTMLResponse)
