@@ -26,7 +26,11 @@
 
 {% if errors %}
   <div class="card errors">
-    <p><strong>Not saved.</strong> Fix these first:</p>
+    {% if rejected %}
+      <p><strong>Not saved.</strong> Fix these first:</p>
+    {% else %}
+      <p><strong>This server will not start.</strong> Fix these first:</p>
+    {% endif %}
     <ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul>
   </div>
 {% endif %}
@@ -150,8 +154,14 @@
             {% set state = car_state.get(car.name, {}) %}
             <tr data-name="{{ car.display_name|lower }}">
               <td><input type="checkbox" name="cars" value="{{ car.name }}"
-                         {% if state.get("is_selected") %}checked{% endif %}></td>
-              <td>{{ car.display_name }}<br><span class="muted mono">{{ car.name }}</span></td>
+                         {% if state.get("is_selected") %}checked{% endif %}>
+                {# Tells apply_form to flag a newly added entry as modded. #}
+                {% if car.is_mod %}
+                  <input type="hidden" name="mod.{{ car.name }}" value="1">
+                {% endif %}</td>
+              <td>{{ car.display_name }}
+                {% if car.is_mod %}<span class="badge">mod</span>{% endif %}
+                <br><span class="muted mono">{{ car.name }}</span></td>
               <td class="mono">{{ '%.1f'|format(car.performance_indicator) }}</td>
               <td><input type="number" step="1" name="ballast.{{ car.name }}"
                          value="{{ state.get('ballast', 0)|int }}"></td>

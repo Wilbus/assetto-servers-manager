@@ -236,6 +236,167 @@ check("tcp+udp same number kept separate, http distinct",
       sorted(s.key for s in specs) == ["8750/tcp", "9750/tcp", "9750/udp"],
       [s.key for s in specs])
 
+# --- mods -------------------------------------------------------------------
+# A synthetic package: enough to prove the store, the car table, the save path and
+# the materialised subset all agree. Whether the game itself accepts this schema is
+# the one thing only a real mod can answer.
+import io  # noqa: E402
+import json  # noqa: E402
+import zipfile  # noqa: E402
+
+buf = io.BytesIO()
+with zipfile.ZipFile(buf, "w") as zf:
+    zf.writestr("smokecar/smokecar.json",
+                json.dumps({"cars": [{"name": "smoke_car_1",
+                                      "display_name": "Smoke Test Special"}]}))
+    zf.writestr("smokecar/smokecar.kspkg", b"not really content")
+
+r = client.post("/mods/upload",
+                files={"archive": ("Smoke Car.zip", buf.getvalue(), "application/zip")})
+check("mod upload accepted", r.status_code == 200 and "Uploaded" in r.text,
+      r.text[-400:] if r.status_code == 200 else r.status_code)
+check("package listed with its car",
+      "Smoke-Car" in r.text and "smoke_car_1" in r.text)
+
+r = client.get(f"/instances/{instance_id}/edit")
+check("mod car offered in the car table", "Smoke Test Special" in r.text)
+
+with_mod = dict(weekend)
+with_mod["cars"] = ["preset_695b_mech_1", "smoke_car_1"]
+with_mod["mod.smoke_car_1"] = "1"
+with_mod["ballast.smoke_car_1"] = "25"
+r = client.post(f"/instances/{instance_id}/edit", data=with_mod)
+check("mod car selection saves", "Saved." in r.text and "Not saved" not in r.text)
+
+cfg = store.load_config(instance)
+entry = next((c for c in cfg["Event"]["Cars"] if c["name"] == "smoke_car_1"), None)
+check("mod car appended to the config", entry is not None)
+check("mod car flagged in both key casings",
+      bool(entry) and entry.get("is_mod") and entry.get("IsMod"))
+
+allowed = acevo_args.build_server_config(cfg)["allowed_cars_list_full"]
+check("mod car reaches allowed_cars_list_full",
+      any(c["car_name"] == "smoke_car_1" and c["ballast"] == 25 for c in allowed),
+      allowed)
+
+live = sorted(p.name for p in store.mods_dir_for(instance_id).iterdir())
+check("mods materialised for this instance",
+      live == ["smokecar.json", "smokecar.kspkg"], live)
+check("materialised as hardlinks into the store",
+      (store.mods_dir_for(instance_id) / "smokecar.kspkg").stat().st_nlink == 2)
+check("other instance sees no mods",
+      not list(store.mods_dir_for(second_id).iterdir()))
+
+r = client.post("/mods/upload",
+                files={"archive": ("Smoke Car.zip", buf.getvalue(), "application/zip")})
+check("duplicate package refused", "already exists" in r.text)
+
+# A .kspkg with no .json: the definition has to be generated from the packfile.
+# The blob is hand-encoded here rather than shipped as a fixture -- a real packfile
+# is hundreds of megabytes. tests/test_kspkg.py covers the decoder properly.
+def _varint(v):
+    out = bytearray()
+    while True:
+        b = v & 0x7F; v >>= 7
+        out.append(b | (0x80 if v else 0))
+        if not v:
+            return bytes(out)
+
+def _str_field(n, s):
+    raw = s.encode()
+    return _varint(n << 3 | 2) + _varint(len(raw)) + raw
+
+_subcat = _varint(1 << 3) + _varint(1)          # CarSubCategorizations{1: rwd}
+packfile = (bytes(2048)
+            + _str_field(4, "Smoke Generated GT") + _varint(5 << 3) + _varint(2024)
+            + _str_field(10, "Smokewagen")
+            + _varint(30 << 3 | 2) + _varint(len(_subcat)) + _subcat
+            + _varint(41 << 3) + _varint(1) + _varint(42 << 3) + _varint(2)
+            + _str_field(1, r"content\cars\genpack\textures\a.texture")
+            + _str_field(1, r"content\cars\genpack\presets\preset_gen_mech_1.mechanicalcarpreset")
+            + bytes(2048))
+r = client.post("/mods/upload",
+                files={"archive": ("genpack.kspkg", packfile,
+                                   "application/octet-stream")})
+check("bare kspkg upload generates a definition",
+      r.status_code == 200 and "generated a definition" in r.text,
+      r.text[-500:] if r.status_code == 200 else r.status_code)
+check("car id taken from the mechanical preset",
+      "preset_gen_mech_1" in r.text, r.text[-400:])
+check("display name read from the packfile", "Smoke Generated GT" in r.text)
+check("brand read from the packfile", "Smokewagen" in r.text)
+
+generated = json.loads((tmp / "data" / "mods" / "genpack" / "genpack.json").read_text())
+entry = generated["cars"][0]
+check("generated json uses the preset id",
+      entry["name"] == "preset_gen_mech_1", entry)
+check("generated json carries the enums",
+      (entry["property_1"], entry["property_2"]) == (1, 2), entry)
+check("generated json marks the car as a mod", entry["is_mod"] is True)
+check("generated json carries the recovered metadata",
+      entry.get("brand") == "Smokewagen" and entry.get("year") == 2024
+      and entry.get("sub_categories") == ["rwd"], entry)
+check("categories shown on the mods page", "rwd" in r.text)
+
+r = client.get(f"/instances/{instance_id}/edit")
+check("generated car offered in the car table", "Smoke Generated GT" in r.text)
+
+gen = dict(weekend)
+gen["cars"] = ["preset_695b_mech_1", "preset_gen_mech_1"]
+gen["mod.preset_gen_mech_1"] = "1"
+r = client.post(f"/instances/{instance_id}/edit", data=gen)
+check("generated car selection saves", "Saved." in r.text and "Not saved" not in r.text)
+live = sorted(p.name for p in store.mods_dir_for(instance_id).iterdir())
+check("only the packfile is delivered, not our sidecar",
+      live == ["genpack.json", "genpack.kspkg"], live)
+
+r = client.post("/mods/rescan", data={"name": "genpack"})
+check("rescan re-reads the packfile",
+      r.status_code == 200 and "Re-read" in r.text,
+      r.text[-300:] if r.status_code == 200 else r.status_code)
+regen = json.loads((tmp / "data" / "mods" / "genpack" / "genpack.json").read_text())
+check("rescan re-derives the preset id",
+      regen["cars"][0]["name"] == "preset_gen_mech_1", regen)
+check("rescan restores the metadata",
+      regen["cars"][0].get("sub_categories") == ["rwd"], regen)
+
+r = client.post("/mods/edit", data={"name": "genpack", "car_id": "corrected_id",
+                                    "display_name": "Corrected Name"})
+check("generated definition is editable",
+      r.status_code == 200 and "now declares" in r.text and "corrected_id" in r.text,
+      r.text[-400:] if r.status_code == 200 else r.status_code)
+files = sorted(p.name for p in (tmp / "data" / "mods" / "genpack").iterdir())
+check("edited json replaces the old one",
+      files == [".generated.json", "genpack.json", "genpack.kspkg"], files)
+edited = json.loads((tmp / "data" / "mods" / "genpack" / "genpack.json").read_text())
+check("edit applies the given id",
+      edited["cars"][0]["name"] == "corrected_id", edited)
+r = client.get(f"/instances/{instance_id}/edit")
+check("the old id is now reported as missing",
+      "preset_gen_mech_1" in r.text and "not in the mods folder" in r.text)
+
+r = client.post(f"/instances/{instance_id}/edit", data=weekend)
+check("deselecting the renamed car clears it", "Saved." in r.text)
+r = client.post("/mods/delete", data={"name": "genpack"})
+check("generated package deletes", "Deleted" in r.text)
+
+# Put the uploaded mod back on the grid: the checks below are about what happens
+# when a package is deleted out from under a server that still selects it.
+r = client.post(f"/instances/{instance_id}/edit", data=with_mod)
+check("mod car re-selected for the deletion checks", "Saved." in r.text)
+
+r = client.post("/mods/delete", data={"name": "Smoke-Car"})
+check("mod delete succeeds", r.status_code == 200 and "Deleted" in r.text)
+r = client.get(f"/instances/{instance_id}/edit")
+check("deleted mod still selected is reported",
+      "smoke_car_1" in r.text and "not in the mods folder" in r.text)
+
+r = client.post(f"/instances/{instance_id}/edit", data=weekend)
+check("deselecting the missing mod clears the error",
+      "Saved." in r.text and "not in the mods folder" not in r.text)
+check("materialised mods removed with the selection",
+      not list(store.mods_dir_for(instance_id).iterdir()))
+
 # --- list page --------------------------------------------------------------
 r = client.get("/")
 check("list shows both instances",

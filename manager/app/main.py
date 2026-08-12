@@ -8,9 +8,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
+import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, Form, Request
+from fastapi import Depends, FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import (
     FileResponse,
     HTMLResponse,
@@ -23,11 +26,13 @@ from fastapi.templating import Jinja2Templates
 
 import acevo_args
 
+from . import mods
 from .auth import Auth, requires_auth
 from .config import load_settings
 from .docker_ctl import DockerController, DockerError
 from .games import DEFAULT_GAME, all_adapters, get_adapter
 from .instances import Instance, InstanceError, InstanceStore
+from .mods import ModError, iter_packages
 from .steam import SteamCmd, SteamError, is_installed
 
 HERE = Path(__file__).resolve().parent
@@ -38,6 +43,9 @@ app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 templates = Jinja2Templates(directory=str(HERE / "templates"))
 
 settings = load_settings()
+# The mod store has to exist before the first upload or catalog read; nothing else
+# creates it, and an absent directory would silently mean "no mods installed".
+settings.mods_dir.mkdir(parents=True, exist_ok=True)
 store = InstanceStore(settings)
 docker_ctl = DockerController(settings, store)
 steamcmd = SteamCmd()
@@ -169,16 +177,22 @@ def create_instance(request: Request, name: str = Form(...),
 def edit_form(request: Request, instance_id: str, saved: bool = False):
     instance = _instance(instance_id)
     cfg = store.load_config(instance)
-    return _render_edit(request, instance, cfg, saved=saved)
+    # Validate on the way in, not only on save. A config can go bad without being
+    # touched -- deleting a mod package is the obvious way -- and `start` bounces
+    # here when it refuses to launch, so this is where the reason has to appear.
+    errors = instance.adapter.validate(cfg, store.game_dir(instance),
+                                       settings.mods_dir)
+    return _render_edit(request, instance, cfg, saved=saved, errors=errors)
 
 
 def _render_edit(request: Request, instance: Instance, cfg: dict, *,
                  saved: bool = False, errors: list[str] | None = None,
-                 notice: str | None = None):
+                 notice: str | None = None, rejected: bool = False):
     adapter = instance.adapter
     game_dir = store.game_dir(instance)
     installed = is_installed(game_dir, adapter.executable)
-    catalog = adapter.catalog(game_dir) if installed else {"cars": [], "events": {}}
+    catalog = (adapter.catalog(game_dir, settings.mods_dir) if installed
+               else {"cars": [], "events": {}})
     game_type = cfg.get("Event", {}).get("SelectedSessionTypeValue", "")
 
     events = catalog["events"].get(game_type, [])
@@ -210,6 +224,7 @@ def _render_edit(request: Request, instance: Instance, cfg: dict, *,
         errors=errors or [],
         saved=saved,
         notice=notice,
+        rejected=rejected,
         get=_dotted,
     )
 
@@ -235,7 +250,8 @@ async def save_instance(request: Request, instance_id: str):
     cfg = store.load_config(instance)
     cfg = instance.adapter.apply_form(cfg, multi)
 
-    errors = instance.adapter.validate(cfg, store.game_dir(instance))
+    errors = instance.adapter.validate(cfg, store.game_dir(instance),
+                                       settings.mods_dir)
     errors += store.port_conflicts(instance, cfg)
     try:
         errors += docker_ctl.host_port_conflicts(instance, cfg)
@@ -243,18 +259,26 @@ async def save_instance(request: Request, instance_id: str):
         pass  # a daemon problem is reported elsewhere; do not block the edit
     if errors:
         # Re-render with the user's edits intact so nothing typed is lost.
-        return _render_edit(request, instance, cfg, errors=errors)
+        return _render_edit(request, instance, cfg, errors=errors,
+                            rejected=True)
 
-    store.save_config(instance, cfg)
+    try:
+        store.save_config(instance, cfg)
+    except InstanceError as exc:
+        return _render_edit(request, instance, cfg, errors=[str(exc)],
+                            rejected=True)
 
     if (display := multi.get("display_name", [""])[0].strip()):
         instance.name = display
         store.save_meta(instance)
 
     notice = None
-    if docker_ctl.needs_recreate(instance, cfg):
-        notice = ("Ports changed. The container will be recreated on the next "
-                  "Restart rather than simply restarted.")
+    try:
+        if docker_ctl.needs_recreate(instance, cfg):
+            notice = ("The container will be recreated on the next Restart rather "
+                      "than simply restarted.")
+    except DockerError:
+        pass
     return _render_edit(request, instance, cfg, saved=True, notice=notice)
 
 
@@ -295,20 +319,27 @@ def lifecycle(instance_id: str, action: str):
 
     try:
         if action == "start":
-            errors = instance.adapter.validate(cfg, store.game_dir(instance))
+            errors = instance.adapter.validate(cfg, store.game_dir(instance),
+                                               settings.mods_dir)
             errors += store.port_conflicts(instance, cfg)
             errors += docker_ctl.host_port_conflicts(instance, cfg)
             if errors:
                 return RedirectResponse(
                     f"/instances/{instance_id}/edit", status_code=303)
+            # Re-materialise here as well as on save: a mod may have been uploaded
+            # or deleted since this config was last written.
+            store.sync_mods(instance, cfg)
             docker_ctl.create(instance, cfg)
             docker_ctl.start(instance, cfg)
         elif action == "stop":
             docker_ctl.stop(instance)
         elif action == "restart":
+            store.sync_mods(instance, cfg)
             docker_ctl.restart(instance, cfg)
         else:
             return RedirectResponse("/", status_code=303)
+    except InstanceError as exc:
+        return PlainTextResponse(str(exc), status_code=400)
     except DockerError as exc:
         return PlainTextResponse(str(exc), status_code=500)
 
@@ -416,3 +447,295 @@ def steam_cancel():
 def steam_job(request: Request):
     """Polled fragment: steamcmd output plus the Guard prompt when it appears."""
     return render(request, "_job.html", job=steamcmd.job)
+
+
+# --------------------------------------------------------------------------- #
+# mods
+# --------------------------------------------------------------------------- #
+
+
+def _prepare_package(package, fallback_id: str,
+                     car_ids: list[str] | None = None) -> dict:
+    """Inspect a freshly installed package and, if it needs one, give it a car file.
+
+    A mod's `.json` is produced by the SDK and plenty of mods circulate without it,
+    even though the server -- which reads only the `.kspkg` -- would load them
+    perfectly well. Rather than leave such a package inert, read the car straight
+    out of the packfile and write the definition ourselves.
+
+    The ids come from the packfile's `.mechanicalcarpreset` assets. That is what a
+    server allows and what a client sends as `choosen_car_mech`: every id in the
+    game's own cars.json ends `_mech_<n>`. The content folder name is *not* a car
+    id, and offering one gets the joining player "Wrong car selected".
+
+    Returns the provenance record, which is also written into the package.
+    """
+    adapter = get_adapter(DEFAULT_GAME)
+    record: dict = {
+        "generated": False,
+        "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "warnings": [],
+    }
+
+    described = adapter.describe_packfile(package.path)
+    if not described:
+        record["car_ids"] = car_ids or [fallback_id]
+        return record  # a .json-only package: nothing to read, nothing to check
+
+    found = described.get("cars") or []
+    ids = described.get("car_ids") or {}
+    presets = described.get("mech_presets") or []
+    record["packfile"] = described.get("packfile")
+    record["found_cars"] = found
+    record["candidate_ids"] = sorted(ids, key=lambda k: -ids[k])[:8]
+    record["mech_presets"] = presets
+
+    chosen = car_ids or presets or [fallback_id]
+    record["car_ids"] = chosen
+
+    existing = package.car_json
+    if existing is None:
+        if not found:
+            record["warnings"].append(
+                "No car definition was found in the packfile, so none could be "
+                "generated. Upload the mod's SDK-generated .json alongside it.")
+            return record
+        (package.path / f"{package.name}.json").write_text(
+            json.dumps(adapter.mod_json_for(chosen, found[0]), indent=2,
+                       ensure_ascii=False))
+        record["generated"] = True
+        record["display_name"] = found[0].get("display_name")
+        record["brand"] = found[0].get("brand")
+        record["year"] = found[0].get("year")
+        if not car_ids and not presets:
+            record["warnings"].append(
+                "No mechanical preset was found in the packfile, so the car id "
+                f"fell back to the file name ({fallback_id!r}). A real id ends "
+                "'_mech_<n>' — expect \"Wrong car selected\" on joining until it "
+                "is corrected below.")
+        if len(found) > 1:
+            record["warnings"].append(
+                f"The packfile describes {len(found)} cars; the metadata of the "
+                "first was applied to every preset. Upload the mod's "
+                "SDK-generated .json if they should differ.")
+    else:
+        # Someone shipped a .json. Trust it, but check it belongs to this content.
+        declared = {car["name"] for car in adapter.mod_cars(package.path)}
+        if presets and declared and not (declared & set(presets)):
+            record["warnings"].append(
+                f"The .json declares {', '.join(sorted(declared))}, but the "
+                f"packfile's mechanical presets are {', '.join(presets)}. A server "
+                "can only allow a preset id, so this mod is unlikely to be joinable "
+                "as it stands.")
+        elif ids and declared and not (declared & set(ids)) and not presets:
+            record["warnings"].append(
+                f"The .json declares {', '.join(sorted(declared))}, which the "
+                "packfile's own asset paths never mention — the .json and the "
+                ".kspkg may be from different mods.")
+    return record
+
+
+def _mods_page(request: Request, error: str | None = None,
+               notice: str | None = None) -> HTMLResponse:
+    """One row per installed package, with the cars it declares and who uses it.
+
+    Usage is derived rather than stored: a package is in play for an instance when
+    that instance has selected one of its cars.
+    """
+    selections = {}
+    for instance in store.list():
+        try:
+            cfg = store.load_config(instance)
+        except InstanceError:
+            continue
+        selections[instance.name] = {
+            car.get("name") for car in cfg.get("Event", {}).get("Cars", [])
+            if car.get("is_selected")}
+
+    packages = []
+    for package in iter_packages(settings.mods_dir):
+        cars = get_adapter(DEFAULT_GAME).mod_cars(package.path)
+        names = {car["name"] for car in cars}
+        # Read back what install time recorded rather than rescanning: a packfile
+        # is hundreds of megabytes and this page is not worth that.
+        record = package.provenance
+        packages.append({
+            "name": package.name,
+            "cars": cars,
+            "files": len(package.files),
+            "size": package.size,
+            "used_by": sorted(n for n, sel in selections.items() if names & sel),
+            "generated": record.get("generated", False),
+            "warnings": record.get("warnings", []),
+            "brand": record.get("brand"),
+            "year": record.get("year"),
+            # Read off the definition itself, so a hand-edited or SDK-supplied file
+            # shows what it actually says rather than what we once recorded.
+            "categories": (cars[0].get("sub_categories") if cars else None) or [],
+        })
+
+    return render(request, "mods.html", packages=packages,
+                  store_dir=f"{settings.host_data_dir.rstrip('/')}/mods",
+                  error=error, notice=notice)
+
+
+@app.get("/mods", response_class=HTMLResponse, dependencies=[guard])
+def mods_page(request: Request):
+    return _mods_page(request)
+
+
+@app.post("/mods/upload", response_class=HTMLResponse, dependencies=[guard])
+async def mods_upload(request: Request, archive: UploadFile = File(...)):
+    if not archive.filename:
+        return _mods_page(request, error="No file was selected.")
+
+    # Spool to disk first: a car pack is far too big to hold in memory, and the
+    # zip checks need to seek.
+    with tempfile.NamedTemporaryFile(delete=False) as tmp:
+        staged = Path(tmp.name)
+        while chunk := await archive.read(1024 * 1024):
+            tmp.write(chunk)
+    try:
+        package = mods.install(settings.mods_dir, archive.filename, staged)
+    except ModError as exc:
+        return _mods_page(request, error=str(exc))
+    finally:
+        staged.unlink(missing_ok=True)
+
+    record = _prepare_package(package, mods.package_name(archive.filename))
+    package.write_provenance(record)
+    mods.chown_tree(package.path, settings.server_uid)
+
+    cars = get_adapter(DEFAULT_GAME).mod_cars(package.path)
+    if not cars:
+        return _mods_page(request, error=(
+            f"Uploaded {package.name!r}, but it declares no cars and none could be "
+            "read from its content, so no server can use it."))
+    if record.get("generated"):
+        listed = ", ".join(car["name"] for car in cars)
+        return _mods_page(request, notice=(
+            f"Uploaded {package.name!r} and generated a definition for it: "
+            f"{cars[0]['display_name']} ({listed}). Select it on an instance and "
+            "restart that server."))
+    return _mods_page(request, notice=(
+        f"Uploaded {package.name!r} ({len(cars)} car(s)). Select its cars on an "
+        "instance, then restart that server."))
+
+
+@app.post("/mods/rescan", response_class=HTMLResponse, dependencies=[guard])
+def mods_rescan(request: Request, name: str = Form(...)):
+    """Re-read a generated definition from its packfile.
+
+    Worth having because the decoder learns: a definition written by an earlier
+    version records less -- and may name the car wrongly, which is the difference
+    between a joinable server and "Wrong car selected". Only generated definitions
+    are touched; one supplied with the mod is authoritative.
+    """
+    try:
+        package = mods.get_package(settings.mods_dir, name)
+    except ModError as exc:
+        return _mods_page(request, error=str(exc))
+
+    previous = package.provenance
+    # `generated` is false in two different situations: the mod shipped its own
+    # `.json`, which is authoritative and must not be clobbered, or generation was
+    # attempted and failed. Only the first is a reason to refuse -- a package with no
+    # `.json` at all is exactly the one worth retrying, and refusing it means
+    # re-uploading hundreds of megabytes to pick up a decoder fix.
+    if not previous.get("generated") and package.car_json is not None:
+        return _mods_page(request, error=(
+            f"{name!r} has a car definition supplied with the mod, so there is "
+            "nothing to regenerate."))
+
+    # Confirm there is something to replace it with before removing what works.
+    if not (get_adapter(DEFAULT_GAME).describe_packfile(package.path).get("cars")):
+        return _mods_page(request, error=(
+            f"No car could be read from {name!r}'s packfile, so its existing "
+            "definition was left alone."))
+
+    existing = package.car_json
+    if existing is not None:
+        existing.unlink()
+    # Ids are re-derived, not carried over: a rescan exists to pick up what the
+    # decoder has since learned, and the ids are the main thing it learned.
+    record = _prepare_package(package, name)
+    package.write_provenance(record)
+    mods.chown_tree(package.path, settings.server_uid)
+
+    for instance in store.list():
+        try:
+            store.sync_mods(instance, store.load_config(instance))
+        except InstanceError:
+            continue
+
+    cars = get_adapter(DEFAULT_GAME).mod_cars(package.path)
+    return _mods_page(request, notice=(
+        f"Re-read {name!r} from its packfile: "
+        f"{cars[0]['display_name'] if cars else 'no car found'}."))
+
+
+@app.post("/mods/edit", response_class=HTMLResponse, dependencies=[guard])
+def mods_edit(request: Request, name: str = Form(...), car_id: str = Form(...),
+              display_name: str = Form("")):
+    """Correct a generated car definition.
+
+    The id is inferred from the packfile's name, and inference can be wrong. Only
+    generated definitions are editable: a .json the mod author shipped is
+    authoritative and is left alone.
+    """
+    try:
+        package = mods.get_package(settings.mods_dir, name)
+    except ModError as exc:
+        return _mods_page(request, error=str(exc))
+
+    record = package.provenance
+    if not record.get("generated"):
+        return _mods_page(request, error=(
+            f"{name!r} has a car definition supplied with the mod, so it is not "
+            "edited here. Delete the package and re-upload it to change it."))
+
+    # Several ids may be given, comma separated: one mod can ship several
+    # mechanical presets and each is a separately selectable car.
+    ids = [part.strip() for part in car_id.split(",") if part.strip()]
+    if not ids or any(not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", one) for one in ids):
+        return _mods_page(request, error=(
+            "A car id must be 1-80 characters of letters, digits, underscore, dot "
+            "or dash. Separate several with commas."))
+
+    adapter = get_adapter(DEFAULT_GAME)
+    found = (record.get("found_cars") or [{}])[0]
+    if display_name.strip():
+        found = {**found, "display_name": display_name.strip()}
+
+    old = package.car_json
+    if old is not None:
+        old.unlink()
+    (package.path / f"{package.name}.json").write_text(
+        json.dumps(adapter.mod_json_for(ids, found), indent=2, ensure_ascii=False))
+    package.write_provenance({**record, "car_ids": ids,
+                              "display_name": found.get("display_name")})
+    mods.chown_tree(package.path, settings.server_uid)
+
+    # The materialised copies key off which cars an instance selects, so a renamed
+    # car has to be re-derived everywhere. An instance that still selects the old
+    # id now fails validate(), which is exactly the report the user needs.
+    for instance in store.list():
+        try:
+            store.sync_mods(instance, store.load_config(instance))
+        except InstanceError:
+            continue
+
+    return _mods_page(request, notice=(
+        f"{name!r} now declares {', '.join(ids)}. Any server that had selected the "
+        "previous id must select this one and be restarted."))
+
+
+@app.post("/mods/delete", response_class=HTMLResponse, dependencies=[guard])
+def mods_delete(request: Request, name: str = Form(...)):
+    try:
+        mods.delete(settings.mods_dir, name)
+    except ModError as exc:
+        return _mods_page(request, error=str(exc))
+    return _mods_page(request, notice=(
+        f"Deleted {name!r}. Any server still selecting its cars will refuse to "
+        "start until those cars are deselected."))

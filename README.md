@@ -75,6 +75,199 @@ than in a spawned container. When the prompt appears, a code box appears on the
 Steam page. The sentry file persists in the library, so this is asked once per
 library rather than once per run.
 
+## Modded cars
+
+Upload mods on the **Mods** page. Each one becomes a *package* — a named directory
+under `data/mods` — and its cars then appear in every instance's car table, tagged
+`mod`. Selecting one and restarting that server is the whole flow.
+
+A mod is normally a `.json` declaring its cars plus a `.kspkg` holding the content,
+and **both belong in the server's mods folder**. Upload the whole thing (a zip is
+fine) and every file in the package is delivered, whatever its extension and however
+deeply the archive nested it — the "copy the inner folder" trap the mod guides warn
+about does not apply here.
+
+Plenty of mods circulate as a bare `.kspkg`, because the `.json` is a separate SDK
+export. **Upload one anyway**: the manager reads the car out of the packfile and
+writes the definition itself, and the package is tagged `auto-generated` on the Mods
+page. See [Generating a missing definition](#generating-a-missing-definition).
+
+Installed is not the same as loaded. The store is the menu; each instance gets its
+own flat directory of hardlinks to just the packages whose cars it has selected,
+and that is what its container mounts:
+
+```
+data/
+├── mods/                       the store — upload target, one dir per package
+│   ├── gt3pack/                gt3pack.json + gt3pack.kspkg
+│   └── driftcar/
+└── instances/my-server/
+    ├── server_launcher.json    selects a gt3pack car
+    └── mods/                   generated: hardlinks to gt3pack only
+```
+
+So a server loads only the content it allows, and adding a mod does not slow down
+every other instance. Which packages are enabled is derived from the car selection
+— there is no second list to keep in step.
+
+Restricting the grid works exactly as it does for stock cars: selected cars become
+`allowed_cars_list_full`, which the server advertises in its listing and enforces
+at handshake. A client picking an unlisted car is refused whether it is modded or
+not.
+
+Deleting a package that an instance still selects makes that instance refuse to
+start, naming the car. That is deliberate — the alternative is a server
+advertising content no client can load.
+
+Mods are read at process start, so changes need a **Restart**. Containers created
+before the mods mount existed have to be *recreated*; the edit page says so when
+that applies.
+
+### Where they end up
+
+The folder is `<Saved Games>\ACE-Server\mods`, globbed non-recursively for `*.json`
+— hence the flat runtime layout. Under Wine that path is inside the prefix, which is
+rebuilt with the container, so the entrypoint symlinks the `/mods` bind mount into
+it after `wineboot`. Binding straight into the prefix does not work: Docker would
+create `/home/wineuser/.wine` as root and break prefix creation.
+
+That the server really reads this folder is not an inference. Put a malformed
+`.kspkg` in it and the server aborts on start with `Couldn't read file table from
+packfile`; remove it and the same server boots, registers with the backend and runs.
+
+### The two files do different jobs
+
+`AssettoCorsaEVOServer.exe` reads only the **`.kspkg`** from this folder. It never
+parses the `.json` — its one JSON path is `ExternalLiveries`, and the car metadata it
+works from (`ModdedCarContentData`: `brand`, `display_name`, `year`, `sub_tags`,
+`is_ai_drivable`, `is_track_restricted`, `property_1`/`_2`/`_3`) is a protobuf
+message carried inside the packfile. This is why a `.json` naming a car that does not
+exist starts the server without complaint, while a bad `.kspkg` kills it outright.
+
+The **`.json`** is for the launcher — and so for this manager, which fills the same
+role. `ServerLauncher.dll` globs `mods\*.json` and merges what it finds into the car
+list beside the stock `cars.json`. It has one car model, so a mod file uses the same
+entry shape:
+
+| Key | Type | Notes |
+|---|---|---|
+| `name` | string | The car id. The only field that matters — it becomes `allowed_cars_list_full` and must match the car in the `.kspkg`. |
+| `display_name` | string | Shown in the car table; defaults to `name`. |
+| `performance_indicator` | number | Sort/filter only; defaults to 0. |
+| `property_1` / `_2` / `_3` | int enum | Road/Race/Track, Modern/Vintage/YoungTimer, ICE/EV/Hybrid. |
+| `is_mod`, `is_selected`, `ballast`, `restrictor` | — | Per-server state, written back into `server_launcher.json`. |
+
+Whether a mod file is a bare object or a `{"cars": [...]}` wrapper is not settled by
+the binary, so the parser here accepts a bare object, a list, or the wrapper, and
+requires only `name`.
+
+### Generating a missing definition
+
+A `.kspkg` is a run of protobuf-serialized assets followed by a file table, and a
+modded car carries a `ModdedCarContentData` message. `manager/app/games/kspkg.py`
+reads the table to find it — see [Reading the file table](#reading-the-file-table)
+below — and falls back to scanning for the message when a packfile has no readable
+table. The asset is a bare serialized `ModdedCarContentData`: no header, no footer,
+and a real one re-serializes byte-identically. Its field numbers are the schema, read
+out of the `LogicScene.proto` descriptor compiled into the SDK's
+`AssettoCorsaEVOEditor.exe` — the editor that writes these files — and they are the
+whole message, so there is no field the decoder has not seen:
+
+| Field | # | Becomes |
+|---|---|---|
+| `display_name` | 4 | `display_name` |
+| `year` | 5 | `year` |
+| `is_track_restricted` | 8 | `is_track_restricted` |
+| `is_ai_drivable` | 9 | `is_ai_drivable` |
+| `brand` | 10 | `brand` |
+| `sub_tags` | 17 | `sub_tags` |
+| `sub_categories` | 30 | `sub_categories`, as names |
+| `property_1` / `_2` / `_3` | 41-43 | ints, as in `cars.json` — Road/Race/Track, Modern/Vintage/YoungTimer, ICE/EV/Hybrid |
+
+Everything the message carries is written out, not just what the car table needs: the
+launcher ignores keys it does not know, so a fuller definition costs nothing.
+`sub_categories` are `CarSubCategoryEnum` members resolved to their names, so a car's
+`[1, 11, 24, 71]` becomes `["rwd", "front_engine", "estate", "turbo"]`. A number with
+no known name is kept as its digits rather than dropped, so a future game build adding
+members degrades quietly. The field is a *repeated* enum, so it arrives
+either packed or one value per message; both are handled.
+
+### Reading the file table
+
+A packfile ends with a fixed-size index: `0x100`-byte entries naming every asset and
+where it lives, ordered by an FNV1A-64 of the lowercased path in **UTF-16LE** bytes
+(the game bsearches it), terminated by a zero hash, and obfuscated with a repeating
+8-byte XOR key. Two sizes exist — 64 MiB from game build 0.7, 32 MiB before it — and
+`read_table` tries both.
+
+A candidate is accepted by **recomputing the first entry's path hash** and checking it
+against the one stored beside it. That is a 64-bit agreement, so one entry settles it,
+and it avoids leaning on what a path looks like — which matters, because paths vary
+more than you would guess. The SDK's own `sdk.kspkg` carries `editor\` and `system\`
+trees interleaved with `content\` (the table is hash-ordered, so genuinely
+interleaved), and its top-level directory entries are a bare word with no separator at
+all. Requiring a `content\` prefix stops the read at entry 3 of 2235.
+
+Reading it turns two inferences into facts:
+
+| | from the table | from a byte scan |
+|---|---|---|
+| the metadata blob | the `<car>.moddedcarcontent` asset | a signature match that has to be strict enough not to fire on noise |
+| mechanical presets | the `<name>.mechanicalcarpreset` assets | a regex over raw bytes |
+| car id | the one `content\cars\<id>\` the pack **contains** | every id it **mentions**, borrowed stock content included |
+| a 771 MiB mod | **0.04 s**, one car, one preset, one id | 14 s, one car, seven candidate ids |
+
+It also reads assets the scan cannot see at all: an entry may be individually
+XOR-obfuscated, in which case the message is not present in the file as plaintext.
+
+The XOR key is `0x9F9721A97D1135C1` on every build so far. If that ever changes, the
+key is recovered from the table's own zero padding instead — the index is sized for a
+whole game, so a car mod leaves most of it empty, and `0 ^ key == key`.
+
+Only the first 1 MiB block of the table is decrypted for a typical mod, since the
+loop stops at the terminator. A pure-Python byte loop over even that is slow enough to
+notice, so the XOR is done as a single big-integer operation — about 60x quicker and
+byte-identical.
+
+`Scan.indexed` records which path produced a result, which is worth checking before
+trusting `car_ids`: exact when true, evidence when false.
+
+**Re-read from packfile** on the Mods page rebuilds a generated definition, keeping
+the car id. Worth knowing about because the decoder learns: a definition written by
+an older build records less than one written now.
+
+`performance_indicator` is in no packfile at all and starts at 0; it only affects
+sorting.
+
+### A car id is a mechanical preset
+
+The one thing worth getting right. A car id is **not** the mod's content folder — it
+is a *mechanical preset*, and the ids come from the packfile's
+`<name>.mechanicalcarpreset` assets. Three pieces of evidence agree:
+
+- all 97 ids in the game's own `cars.json` end `_mech_<n>` (93 also start `preset_`,
+  four start `ks_`, so the suffix is the rule and the prefix is not);
+- the field a client sends at handshake is `choosen_car_mech`;
+- a server offering the folder name gets **"Wrong car selected"** on joining, while
+  the same server offering the preset id lets the player onto the track.
+
+So for a packfile whose content folder is `content\cars\<content_id>\`, the id to
+offer is the `<preset_id>` from its `<preset_id>.mechanicalcarpreset` asset, not
+`<content_id>`. Both ids exist and both are real — the server logs the connected car
+by its *content* id (`connected (true) on car <content_id>`) while allowing it by its
+*preset* id — which is exactly why this is easy to get wrong.
+
+One mod can declare several mechanical presets, and each is a separately selectable
+car; all of them go into the definition. If a packfile declares none, the id falls
+back to the file name and the package is flagged, because that fallback is very
+likely to produce "Wrong car selected". Ids can be corrected on the Mods page
+(comma-separated for several), which rewrites the definition and re-syncs every
+instance.
+
+Any `.json` the mod author shipped wins: a package that has one is never
+regenerated, only checked — and if the names it declares are not among the
+packfile's mechanical presets, that is flagged too.
+
 ## Ports
 
 ### The UDP port must be reachable from the internet
@@ -114,6 +307,8 @@ cannot see ports held by unrelated processes on the host; those surface as a Doc
 | `manager/app/games/base.py` | The `GameAdapter` seam. |
 | `manager/app/games/acevo.py` | Everything AC-EVO-specific. |
 | `manager/app/steam.py` | steamcmd provisioning, pty runner, Guard handling. |
+| `manager/app/mods.py` | The mod store: packages, uploads, hardened extraction. |
+| `manager/app/games/kspkg.py` | Reads car metadata out of a packfile. |
 | `manager/app/docker_ctl.py` | Container lifecycle and label-based discovery. |
 | `tests/` | Encoder regression against known-good launcher output. |
 
@@ -127,6 +322,9 @@ never import a concrete adapter.
 
 ```bash
 python3 tests/test_acevo_args.py          # encoder, no dependencies
+python3 tests/test_mods.py                # mod store, catalog merge, materialisation
+python3 tests/test_kspkg.py               # packfile decoding
+KSPKG=/path/to/mod.kspkg python3 tests/test_kspkg.py   # ...against a real packfile
 STEAM_LIBRARY_DIR=... python3 tests/smoke_manager.py   # routes + validation
 ```
 

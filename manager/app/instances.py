@@ -18,6 +18,7 @@ from pathlib import Path
 
 from .config import Settings
 from .games import GameAdapter, PortSpec, get_adapter, resolve_game_dir
+from .mods import iter_packages
 
 META_FILENAME = "instance.json"
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,38}[a-z0-9]$")
@@ -113,10 +114,63 @@ class InstanceStore:
         return json.loads(path.read_text(encoding="utf-8-sig"))
 
     def save_config(self, instance: Instance, cfg: dict) -> None:
+        # Mods first: sync_mods refuses some configs, and a caller told "not saved"
+        # must find nothing saved. It only reads cfg, so this ordering is free.
+        self.sync_mods(instance, cfg)
         path = self.dir_for(instance.id) / instance.adapter.config_filename
         _write_atomic(path, json.dumps(cfg, indent=2, ensure_ascii=False))
         # The atomic replace leaves a fresh root-owned file, so re-apply ownership
         # or the server loses read access after the first edit.
+        self.grant_server_access(instance)
+
+    # -- mods ----------------------------------------------------------------
+
+    def mods_dir_for(self, instance_id: str) -> Path:
+        """The flat mod set this instance's container sees at /mods."""
+        return self.dir_for(instance_id) / "mods"
+
+    def sync_mods(self, instance: Instance, cfg: dict) -> None:
+        """Materialise just the mods this instance's grid needs.
+
+        The store holds every installed package; a server should load only what it
+        allows, so this rebuilds a flat directory of hardlinks to the packages that
+        declare at least one selected car. Hardlinks because a `.kspkg` runs to
+        hundreds of megabytes and both trees live under `data/`, and because a
+        symlink's target path would have to exist inside the container too.
+
+        Rebuilt from scratch rather than patched: deselecting a car has to actually
+        remove the content, and a half-updated directory is worse than a slow one.
+        """
+        adapter = instance.adapter
+        mod_cars = getattr(adapter, "mod_cars", None)
+        if mod_cars is None:
+            return  # a game with no mod support
+
+        selected = {car.get("name") for car in cfg.get("Event", {}).get("Cars", [])
+                    if car.get("is_selected")}
+
+        target = self.mods_dir_for(instance.id)
+        staging = target.with_name(target.name + ".tmp")
+        shutil.rmtree(staging, ignore_errors=True)
+        staging.mkdir(parents=True)
+
+        placed: dict[str, str] = {}  # filename -> package that put it there
+        for package in iter_packages(self.settings.mods_dir):
+            if not any(car["name"] in selected for car in mod_cars(package.path)):
+                continue
+            for source in package.files:
+                if source.name in placed:
+                    shutil.rmtree(staging, ignore_errors=True)
+                    raise InstanceError(
+                        f"Mod packages {placed[source.name]!r} and "
+                        f"{package.name!r} both contain {source.name!r}. The "
+                        "server reads one flat folder, so they cannot be used "
+                        "together — rename one or deselect its cars.")
+                placed[source.name] = package.name
+                _link_or_copy(source, staging / source.name)
+
+        shutil.rmtree(target, ignore_errors=True)
+        staging.replace(target)
         self.grant_server_access(instance)
 
     # -- libraries -----------------------------------------------------------
@@ -155,6 +209,9 @@ class InstanceStore:
 
         (directory / "results").mkdir(parents=True)
         (directory / "logs").mkdir(exist_ok=True)
+        # Must exist before the container is created: Docker makes a missing bind
+        # source itself, as root, and the game then cannot read it.
+        (directory / "mods").mkdir(exist_ok=True)
         self.save_meta(instance)
         self.save_config(instance, cfg if cfg is not None else adapter.default_config())
         self.grant_server_access(instance)
@@ -170,9 +227,12 @@ class InstanceStore:
         uid = self.settings.server_uid
         directory = self.dir_for(instance.id)
         try:
-            for path in (directory, directory / "results", directory / "logs"):
+            for path in (directory, directory / "results", directory / "logs",
+                         directory / "mods"):
                 if path.exists():
                     os.chown(path, uid, uid)
+            for path in (directory / "mods").glob("*"):
+                os.chown(path, uid, uid)
             config = directory / instance.adapter.config_filename
             if config.exists():
                 os.chown(config, uid, uid)
@@ -221,6 +281,14 @@ class InstanceStore:
                         f"Port {spec.port}/{spec.protocol} is already used by "
                         f"{other.name!r}")
         return problems
+
+
+def _link_or_copy(source: Path, target: Path) -> None:
+    """Hardlink, falling back to a copy when the store is on another filesystem."""
+    try:
+        os.link(source, target)
+    except OSError:
+        shutil.copy2(source, target)
 
 
 def _write_atomic(path: Path, text: str) -> None:

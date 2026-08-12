@@ -21,6 +21,10 @@ LABEL_MANAGED = "acevo.managed"
 LABEL_INSTANCE = "acevo.instance"
 LABEL_GAME = "acevo.game"
 
+# Where an instance's materialised mods appear inside its container. The
+# entrypoint links this into the wine prefix; both sides must agree on it.
+MODS_BIND = "/mods"
+
 
 class DockerError(Exception):
     """A Docker-side failure worth showing to the user verbatim."""
@@ -113,11 +117,11 @@ class DockerController:
 
         existing = self.find(instance)
         if existing is not None:
-            # Port bindings are fixed when the container is created, so a container
-            # whose ports no longer match the config is never what the caller
+            # Ports and mounts are both fixed when the container is created, so a
+            # container that no longer matches the config is never what the caller
             # wants: starting it would publish the old ports and, worse, report a
             # conflict on a port the user has already changed away from.
-            if not recreate and not self._ports_changed(existing, instance, cfg):
+            if not recreate and not self._stale(existing, instance, cfg):
                 return existing
             if existing.status == "running":
                 existing.stop(timeout=30)
@@ -150,6 +154,13 @@ class DockerController:
                         "bind": self.store.host_library(instance), "mode": "ro"},
                     self.settings.host_instance_dir(instance.id): {
                         "bind": "/config", "mode": "rw"},
+                    # Only the mods this instance's grid uses, not the whole store.
+                    # Mounted at a neutral path and symlinked into the wine prefix
+                    # by the entrypoint: binding straight into the prefix would have
+                    # Docker create /home/wineuser/.wine as root, which breaks
+                    # wineboot and defeats the entrypoint's first-start check.
+                    self.settings.host_instance_mods_dir(instance.id): {
+                        "bind": MODS_BIND, "mode": "ro"},
                 },
                 labels={
                     LABEL_MANAGED: "1",
@@ -171,8 +182,8 @@ class DockerController:
             raise DockerError(_explain(exc)) from exc
 
     def start(self, instance: Instance, cfg: dict) -> None:
-        # create() rebuilds the container if its published ports have drifted from
-        # the config, so this always starts something that matches what is saved.
+        # create() rebuilds the container if it has drifted from the config, so this
+        # always starts something that matches what is saved.
         container = self.create(instance, cfg)
         try:
             container.start()
@@ -190,13 +201,13 @@ class DockerController:
 
     def restart(self, instance: Instance, cfg: dict) -> None:
         """Apply a config edit. The entrypoint regenerates launch arguments on every
-        start, so a plain restart is enough -- unless the ports moved, which is
-        baked into the container at create time."""
+        start, and mods are read from a bind mount, so a plain restart is enough --
+        unless the ports or mounts moved, which are baked in at create time."""
         container = self.find(instance)
         if container is None:
             self.start(instance, cfg)
             return
-        if self._ports_changed(container, instance, cfg):
+        if self._stale(container, instance, cfg):
             self.create(instance, cfg, recreate=True)
             self.start(instance, cfg)
             return
@@ -216,11 +227,19 @@ class DockerController:
 
     def needs_recreate(self, instance: Instance, cfg: dict) -> bool:
         container = self.find(instance)
-        return container is not None and self._ports_changed(container, instance, cfg)
+        return container is not None and self._stale(container, instance, cfg)
 
-    def _ports_changed(self, container, instance: Instance, cfg: dict) -> bool:
+    def _stale(self, container, instance: Instance, cfg: dict) -> bool:
         """Whether the container must be rebuilt rather than merely restarted."""
         host_config = container.attrs.get("HostConfig", {})
+
+        # Mounts are fixed at create time, so a container made before the mods
+        # mount existed can never see /mods however often it is restarted.
+        binds = {mount.get("Destination")
+                 for mount in container.attrs.get("Mounts", [])}
+        if MODS_BIND not in binds:
+            return True
+
         running_host_net = host_config.get("NetworkMode") == "host"
         wants_host_net = instance.network_mode == "host"
 

@@ -14,6 +14,8 @@ from pathlib import Path
 
 import acevo_args
 
+from ..mods import iter_packages
+from . import kspkg
 from .base import Field, GameAdapter, PortSpec, register
 
 HERE = Path(__file__).resolve().parent
@@ -106,6 +108,56 @@ def _load_game_file(game_dir: Path, name: str) -> dict:
     return _read_json(str(path), path.stat().st_mtime)
 
 
+def _mod_cars_from(doc) -> list[dict]:
+    """Cars declared by one parsed mod JSON document.
+
+    The schema is the game's own `cars.json` entry shape. ServerLauncher.dll has a
+    single car model (`CarInfo`) with `[JsonProperty]` names `name`, `display_name`,
+    `performance_indicator`, `property_1`/`_2`/`_3`, `is_mod`, `is_selected`,
+    `ballast`, `restrictor`, under a `cars` array — there is no separate modded-car
+    class, so a mod file is read as one of these.
+
+    What the launcher does *not* pin down is whether a mod file holds a bare car
+    object or the `cars` wrapper; its error is singular ("Modded car {} not
+    loaded"), which suggests one car per file but does not settle it. Hence: accept
+    a bare object, a list, or the wrapper, require only a name, and fill in the
+    rest. Being wrong here costs a spurious row in the car table; being strict
+    would hide a car the server is perfectly happy to load.
+
+    None of this reaches the server binary, which never parses these files -- see
+    the note on the mods folder in the README. The name is what matters, because it
+    is what ends up in allowed_cars_list_full and has to match the .kspkg's car.
+    """
+    if isinstance(doc, list):
+        entries = doc
+    elif isinstance(doc, dict):
+        entries = doc["cars"] if isinstance(doc.get("cars"), list) else [doc]
+    else:
+        return []
+
+    cars = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        name = entry.get("name") or entry.get("car_name")
+        if not isinstance(name, str) or not name.strip():
+            continue
+        try:
+            indicator = float(entry.get("performance_indicator", 0.0))
+        except (TypeError, ValueError):
+            indicator = 0.0
+        cars.append({
+            **entry,
+            "name": name,
+            "display_name": entry.get("display_name") or name,
+            # edit.html formats this with %.1f and raises on a missing key.
+            "performance_indicator": indicator,
+            "is_mod": True,
+            "IsMod": True,
+        })
+    return cars
+
+
 class AcEvoAdapter:
     key = "acevo"
     display_name = "Assetto Corsa EVO"
@@ -133,14 +185,110 @@ class AcEvoAdapter:
             car["IsSelected"] = True
         return cfg
 
-    def catalog(self, game_dir: Path) -> dict:
-        """Cars and per-mode event lists, straight from the installed game files."""
-        cars = _load_game_file(game_dir, "cars.json").get("cars", [])
+    def catalog(self, game_dir: Path, mods_dir: Path | None = None) -> dict:
+        """Cars and per-mode event lists from the installed game, plus any mods.
+
+        Mods come from the *central store*, not from what this instance currently
+        uses: the point of the car table is to offer everything installed so a car
+        can be added to the grid.
+        """
+        cars = list(_load_game_file(game_dir, "cars.json").get("cars", []))
+        seen = {car.get("name") for car in cars}
+        for package in iter_packages(mods_dir) if mods_dir else []:
+            for car in self.mod_cars(package.path):
+                if car["name"] in seen:
+                    continue  # a mod must not shadow a stock car, or another mod
+                seen.add(car["name"])
+                cars.append({**car, "mod_package": package.name})
+
         events = {
             game_type: _load_game_file(game_dir, filename).get("events", [])
             for game_type, filename in EVENTS_FILE.items()
         }
         return {"cars": cars, "events": events}
+
+    def mod_cars(self, package_dir: Path) -> list[dict]:
+        cars: list[dict] = []
+        for path in sorted(package_dir.rglob("*.json")):
+            try:
+                doc = _read_json(str(path), path.stat().st_mtime)
+            except (OSError, ValueError):
+                continue  # an unreadable file must not break the whole car table
+            cars.extend(_mod_cars_from(doc))
+        return cars
+
+    def describe_packfile(self, package_dir: Path) -> dict:
+        """What the package's `.kspkg` says about itself.
+
+        Returns `{"cars": [...], "car_ids": {...}}`, or `{}` when the package has no
+        packfile. `car_ids` are the ids seen in `content\\cars\\<id>\\` asset paths --
+        evidence for checking an id, not an id in themselves, since a mod routinely
+        references stock content it borrows from.
+        """
+        packfile = kspkg.find_packfile(package_dir)
+        if packfile is None:
+            return {}
+        scan = kspkg.scan(packfile)
+        return {
+            "packfile": packfile.name,
+            "cars": [{"display_name": car.display_name, "brand": car.brand,
+                      "year": car.year, "property_1": car.property_1,
+                      "property_2": car.property_2, "property_3": car.property_3,
+                      "sub_categories": list(car.sub_categories),
+                      "sub_tags": list(car.sub_tags),
+                      "is_track_restricted": car.is_track_restricted,
+                      "is_ai_drivable": car.is_ai_drivable}
+                     for car in scan.cars],
+            "car_ids": scan.car_ids,
+            "mech_presets": scan.mech_presets,
+        }
+
+    @staticmethod
+    def mod_json_for(car_id: str | list[str], car: dict | None) -> dict:
+        """The document to write for a mod that shipped without one.
+
+        The first block is the game's own `cars.json` entry shape, which is what the
+        launcher's car model reads. `performance_indicator` is not recorded anywhere
+        in a packfile, so it starts at 0; it only affects sorting and display.
+
+        Everything after it is the rest of what `ModdedCarContentData` carries, under
+        its own protobuf field names. The launcher ignores keys it does not know, so
+        this costs nothing and keeps the definition a faithful description of the
+        content rather than the minimum the car table needs.
+        """
+        car = car or {}
+        ids = [car_id] if isinstance(car_id, str) else list(car_id)
+        base = car.get("display_name")
+
+        entries = []
+        for one in ids:
+            entry = {
+                "name": one,
+                # A mod with several mechanical presets offers several selectable
+                # cars off one set of content; name them apart or the grid is a row
+                # of identical-looking entries.
+                "display_name": (f"{base} ({one})" if base and len(ids) > 1
+                                 else base or one),
+                "performance_indicator": 0.0,
+                "property_1": int(car.get("property_1") or 0),
+                "property_2": int(car.get("property_2") or 0),
+                "property_3": int(car.get("property_3") or 0),
+                "is_mod": True,
+            }
+            for key in ("brand", "year", "sub_categories", "sub_tags",
+                        "is_track_restricted", "is_ai_drivable"):
+                value = car.get(key)
+                # Keep false and 0 -- they are answers. Drop what was never read.
+                if value not in (None, "", [], ()):
+                    entry[key] = list(value) if isinstance(value, tuple) else value
+            entries.append(entry)
+        return {"cars": entries}
+
+    def mod_car_names(self, mods_dir: Path | None) -> set[str]:
+        """Every car name the store can currently supply."""
+        return {car["name"]
+                for package in (iter_packages(mods_dir) if mods_dir else [])
+                for car in self.mod_cars(package.path)}
 
     def events_for(self, game_dir: Path, game_type: str) -> list[dict]:
         return self.catalog(game_dir)["events"].get(game_type, [])
@@ -230,7 +378,29 @@ class AcEvoAdapter:
         # An edit form that never rendered the car table must not clear the grid.
         if "cars_present" not in form:
             return
-        for car in cfg.get("Event", {}).get("Cars", []):
+
+        # The car table is rendered from the live catalog, but the grid lives in
+        # the config's own Cars list -- which starts life as a fixed 97-car seed.
+        # Without this, ticking a modded car saved nothing at all: the loop below
+        # only ever mutated entries that were already there.
+        cars = cfg.setdefault("Event", {}).setdefault("Cars", [])
+        known = {car.get("name") for car in cars}
+        for name in sorted(selected - known):
+            cars.append({
+                "name": name,
+                "display_name": name,
+                "is_selected": True,
+                "ballast": 0.0,
+                "restrictor": 0.0,
+                "performance_indicator": 0.0,
+                "property_1": 0, "property_2": 0, "property_3": 0,
+                # Only ballast and restrictor reach the server (see
+                # acevo_args.build_server_config); the rest is what lets the stock
+                # ServerLauncher.exe still open this file.
+                "is_mod": f"mod.{name}" in form,
+            })
+
+        for car in cars:
             name = car.get("name")
             car["is_selected"] = name in selected
             for key, raw in (("ballast", form.get(f"ballast.{name}")),
@@ -265,7 +435,8 @@ class AcEvoAdapter:
             "CONFIG": f"/config/{self.config_filename}",
         }
 
-    def validate(self, cfg: dict, game_dir: Path | None) -> list[str]:
+    def validate(self, cfg: dict, game_dir: Path | None,
+                 mods_dir: Path | None = None) -> list[str]:
         errors: list[str] = []
         server = cfg.get("Server", {})
         event = cfg.get("Event", {})
@@ -292,6 +463,18 @@ class AcEvoAdapter:
 
         if not any(c.get("is_selected") for c in event.get("Cars", [])):
             errors.append("At least one car must be selected")
+
+        # A mod car whose package has been deleted stays selected in the config and
+        # would still be advertised in allowed_cars_list_full -- a server offering a
+        # car no client can load. The car table cannot show the problem, because it
+        # renders from the store, so say it here.
+        available = self.mod_car_names(mods_dir)
+        for car in event.get("Cars", []):
+            if car.get("is_selected") and car.get("is_mod") and \
+                    car.get("name") not in available:
+                errors.append(
+                    f"Selected mod car {car.get('name')!r} is not in the mods "
+                    "folder — upload it again or deselect it")
 
         if game_dir is not None:
             if not (game_dir / self.executable).is_file():

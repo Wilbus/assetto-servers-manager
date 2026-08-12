@@ -1,0 +1,110 @@
+{% extends "base.html" %}
+{% block title %}Mods{% endblock %}
+{% block content %}
+<div class="page-head"><h1>Mods</h1></div>
+
+<p class="muted">Store: <code>{{ store_dir }}</code></p>
+
+{% if error %}<p class="error">{{ error }}</p>{% endif %}
+{% if notice %}<p class="muted">{{ notice }}</p>{% endif %}
+
+<div class="card">
+  <h2>Upload</h2>
+  <p class="muted">
+    A <code>.zip</code> of the whole mod, or a bare <code>.kspkg</code>. If the mod
+    came with the SDK's <code>.json</code>, include it — otherwise one is generated
+    by reading the car straight out of the packfile, taking the car's id from the
+    file name.
+  </p>
+  <p class="muted">
+    Uploading only installs it here — each server loads just the mods whose cars it
+    has selected, so pick the cars on the instance's edit page and restart it.
+  </p>
+  <form method="post" action="/mods/upload" enctype="multipart/form-data"
+        class="actions">
+    <input type="file" name="archive" accept=".zip,.json,.kspkg" required>
+    <button type="submit" class="primary">Upload</button>
+  </form>
+</div>
+
+{% if not packages %}
+  <div class="card">
+    <p class="muted">No mods installed.</p>
+  </div>
+{% endif %}
+
+{% for package in packages %}
+<div class="card">
+  <h2>{{ package.name }}
+    {% if package.generated %}<span class="badge">auto-generated</span>{% endif %}
+  </h2>
+  <dl class="facts">
+    <div><dt>Files</dt><dd>{{ package.files }}</dd></div>
+    <div><dt>Size</dt><dd>{{ (package.size / 1048576)|round(1) }} MB</dd></div>
+    {% if package.brand %}
+      <div><dt>Brand</dt>
+        <dd>{{ package.brand }}{% if package.year %} ({{ package.year }}){% endif %}</dd></div>
+    {% endif %}
+    {% if package.categories %}
+      <div><dt>Categories</dt><dd>{{ package.categories|join(", ") }}</dd></div>
+    {% endif %}
+    <div><dt>Used by</dt>
+      <dd>{{ package.used_by|join(", ") if package.used_by else "—" }}</dd></div>
+  </dl>
+
+  {% for warning in package.warnings %}
+    <p class="error">{{ warning }}</p>
+  {% endfor %}
+
+  {% if package.cars %}
+    <table class="cars">
+      <thead><tr><th>Car</th><th>ID</th></tr></thead>
+      <tbody>
+        {% for car in package.cars %}
+          <tr><td>{{ car.display_name }}</td>
+              <td class="mono">{{ car.name }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p class="error">
+      No car definition found in this package. Cars are declared by a
+      <code>.json</code>, and a package that declares none is never delivered to any
+      server — if this holds a mod's <code>.kspkg</code>, delete it and re-upload it
+      in one zip together with that mod's <code>.json</code>.
+    </p>
+  {% endif %}
+
+  {% if package.generated %}
+    <form method="post" action="/mods/edit" class="actions">
+      <input type="hidden" name="name" value="{{ package.name }}">
+      <label class="inline">Car id(s)
+        <input type="text" name="car_id" required size="40"
+               value="{{ package.cars|map(attribute='name')|join(', ') }}"></label>
+      <label class="inline">Display name
+        <input type="text" name="display_name"
+               value="{{ package.cars[0].display_name if package.cars else '' }}"></label>
+      <button type="submit">Save</button>
+    </form>
+    <p class="muted">
+      A car id is a <em>mechanical preset</em>, not the mod's folder — every id the
+      game ships ends <code>_mech_&lt;n&gt;</code>, and a server that offers anything
+      else gets "Wrong car selected" on joining. Separate several with commas.
+    </p>
+    <form method="post" action="/mods/rescan" class="actions">
+      <input type="hidden" name="name" value="{{ package.name }}">
+      <button type="submit" class="link">Re-read from packfile</button>
+      <span class="muted">Rebuilds the definition, keeping the car id.</span>
+    </form>
+  {% endif %}
+
+  <form method="post" action="/mods/delete" class="actions">
+    <input type="hidden" name="name" value="{{ package.name }}">
+    <button type="submit" class="link"
+      {% if package.used_by %}
+        onclick="return confirm('{{ package.name }} is still selected by {{ package.used_by|join(', ') }}. Those servers will refuse to start until the cars are deselected. Delete anyway?')"
+      {% endif %}>Delete</button>
+  </form>
+</div>
+{% endfor %}
+{% endblock %}

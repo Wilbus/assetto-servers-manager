@@ -48,9 +48,23 @@ class Settings:
     def instances_dir(self) -> Path:
         return self.data_dir / "instances"
 
+    @property
+    def mods_dir(self) -> Path:
+        """Central mod store: one directory per mod package.
+
+        This is the *menu*, not what any server loads. Each instance gets its own
+        flat subset materialised under its instance directory -- see
+        InstanceStore.sync_mods.
+        """
+        return self.data_dir / "mods"
+
     def host_instance_dir(self, instance_id: str) -> str:
         """Bind source for an instance's config directory, as the host sees it."""
         return f"{self.host_data_dir.rstrip('/')}/instances/{instance_id}"
+
+    def host_instance_mods_dir(self, instance_id: str) -> str:
+        """Bind source for the mods this instance actually uses."""
+        return f"{self.host_instance_dir(instance_id)}/mods"
 
     def to_host_library(self, library: Path | str) -> str:
         """Translate a manager-visible library path back to its host path.

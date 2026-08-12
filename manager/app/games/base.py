@@ -58,13 +58,35 @@ class GameAdapter(Protocol):
     def default_config(self) -> dict:
         """A fresh config document for a newly created instance."""
 
-    def catalog(self, game_dir: Path) -> dict:
-        """Selectable content (cars, tracks) read from the installed game files."""
+    def catalog(self, game_dir: Path, mods_dir: Path | None = None) -> dict:
+        """Selectable content (cars, tracks) from the game files, plus any mods.
+
+        `mods_dir` is the central store, so the edit form offers every installed
+        mod. What a given server actually loads is a materialised subset of it.
+        """
+
+    def mod_cars(self, package_dir: Path) -> list[dict]:
+        """Cars declared by one mod package, in the same shape as `catalog`'s.
+
+        The store itself is content-agnostic; this is where a game says how to read
+        a mod. Returns [] for a package it cannot make sense of.
+        """
+
+    def describe_packfile(self, package_dir: Path) -> dict:
+        """What a package's own content files say about themselves, or {}.
+
+        Lets the store recover a car definition for a mod that shipped without one,
+        without the store knowing anything about the content format.
+        """
+
+    def mod_json_for(self, car_id: str, car: dict | None) -> dict:
+        """A car definition document to write for a mod that shipped without one."""
 
     def fields(self) -> list[Field]:
         """Scalar fields for the edit form, in display order."""
 
-    def validate(self, cfg: dict, game_dir: Path | None) -> list[str]:
+    def validate(self, cfg: dict, game_dir: Path | None,
+                 mods_dir: Path | None = None) -> list[str]:
         """Human-readable problems with a config; empty means good to launch."""
 
     def ports(self, cfg: dict) -> list[PortSpec]:

@@ -38,6 +38,26 @@ if [ ! -d "${WINEPREFIX}/drive_c" ]; then
     log "wine prefix ready"
 fi
 
+# Modded cars live in the wine prefix, which is rebuilt whenever the container is,
+# so the manager bind-mounts this instance's mod set at /mods and we link it in.
+#
+# The folder is <Saved Games>\ACE-Server\mods: ServerLauncher.dll builds that path
+# from the SavedGames known folder, and the server exe confirms the same root by
+# writing its crash dumps to Saved Games\ACE-Server\crashdumps. Observed loading
+# from here -- a malformed .kspkg in this folder aborts the server with "Couldn't
+# read file table from packfile", which is the game telling us it read the mount.
+#
+# After wineboot, never before: the directories have to be created as this user,
+# and a bind mount straight into the prefix would have Docker create it as root.
+MODS_DIR="${WINEPREFIX}/drive_c/users/${USER:-wineuser}/Saved Games/ACE-Server/mods"
+if [ -d /mods ]; then
+    mkdir -p "$(dirname "$MODS_DIR")"
+    ln -sfn /mods "$MODS_DIR"
+    log "linked $MODS_DIR -> /mods ($(find /mods -type f | wc -l) file(s))"
+else
+    log "no /mods mount; modded cars will not be available"
+fi
+
 log "generating launch arguments from $CONFIG"
 mapfile -t GAME_ARGS < <(python3 /opt/acevo/acevo_args.py -c "$CONFIG" --argv)
 [ "${#GAME_ARGS[@]}" -eq 4 ] || { log "ERROR: expected 4 launch args, got ${#GAME_ARGS[@]}"; exit 1; }
