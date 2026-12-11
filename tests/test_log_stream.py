@@ -51,6 +51,14 @@ def test_sse_splits_multiline_data_into_fields() -> None:
     assert parse_sse(frame.split("\n")) == [("line", "one\ntwo\nthree")]
 
 
+def test_sse_bare_event_still_carries_a_data_field() -> None:
+    """EventSource drops a frame with no data field, so `guard` and `end`
+    would never reach their listeners without one."""
+    frame = sse("guard")
+    assert frame == "event: guard\ndata:\n\n"
+    assert parse_sse(frame.split("\n")) == [("guard", "")]
+
+
 # -- follower --------------------------------------------------------------------- #
 
 
@@ -172,7 +180,7 @@ def test_stream_sends_lines_then_end_and_closes_follower() -> None:
     finally:
         main.docker_ctl.follow = original_follow
     assert frames == [("line", "alpha"), ("line", "beta\nsplit"),
-                      ("line", ""), ("end", None)], frames
+                      ("line", ""), ("end", "")], frames
     assert follower.closed.wait(2)
 
 

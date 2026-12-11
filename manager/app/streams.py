@@ -43,11 +43,16 @@ def sse(event: str, data: str | None = None) -> str:
     A line break inside `data` would end the field early and the browser would
     misread the rest, so each line gets its own `data:` field; the browser joins
     them back with newlines.
+
+    A frame with no `data:` field at all is silently discarded by EventSource
+    (its data buffer is empty at dispatch), so a bare signal like `guard` or
+    `end` still carries an empty `data:` line or the listener never fires.
     """
     frame = f"event: {event}\n"
-    if data is not None:
-        for line in data.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
-            frame += f"data: {line}\n"
+    if data is None:
+        return frame + "data:\n\n"
+    for line in data.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        frame += f"data: {line}\n"
     return frame + "\n"
 
 

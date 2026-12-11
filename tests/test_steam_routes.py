@@ -45,12 +45,17 @@ def login(client: TestClient) -> None:
 
 
 def parse_sse(lines) -> list[tuple[str, str | None]]:
-    """Turn an iterator of SSE lines into (event, data) tuples."""
+    """Turn an iterator of SSE lines into (event, data) tuples.
+
+    Mirrors EventSource: a frame with no `data:` field is dropped, not
+    dispatched, so a server event that a browser would never see is not seen
+    here either.
+    """
     frames, event, data = [], None, None
     for raw in lines:
         line = raw.rstrip("\r")
         if not line:
-            if event is not None or data is not None:
+            if data is not None:
                 frames.append((event or "message", data))
             event = data = None
         elif line.startswith(":"):
@@ -148,6 +153,30 @@ def test_stream_live_job_then_done() -> None:
     while job.subscriber_count() and time.time() < deadline:
         time.sleep(0.05)
     assert job.subscriber_count() == 0
+
+
+def test_stream_delivers_guard_prompt_and_acceptance() -> None:
+    """The Guard form opens on the `guard` event and closes on
+    `guard-accepted`; both must survive a browser-faithful parse."""
+    job = Job(title="Installing app 1")
+    steamcmd._job = job
+
+    def feed() -> None:
+        time.sleep(0.3)  # let the client subscribe first
+        job.append("Steam Guard code:")
+        job.prompt_guard()
+        with job._lock:
+            job.needs_guard = False
+            job._publish({"event": "guard-accepted"})
+        job._finish(0, "Done.")
+
+    threading.Thread(target=feed, daemon=True).start()
+    with TestClient(app, follow_redirects=False) as client:
+        login(client)
+        frames = read_stream(client)
+    events = [e for e, _ in frames]
+    assert "guard" in events and "guard-accepted" in events, events
+    assert events.index("guard") < events.index("guard-accepted")
 
 
 def test_disconnect_during_close_unsubscribes() -> None:

@@ -101,11 +101,14 @@ def logged_in_client() -> httpx.Client:
 
 
 def sse_frames(stream: httpx.Response):
-    """Yield (event, data) from an open SSE stream response."""
+    """Yield (event, data) from an open SSE stream response.
+
+    Like EventSource, a frame with no `data:` field is dropped, not yielded.
+    """
     event = data = None
     for line in stream.iter_lines():
         if not line:
-            if event is not None or data is not None:
+            if data is not None:
                 yield (event or "message", data)
             event = data = None
         elif line.startswith(":"):
