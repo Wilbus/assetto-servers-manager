@@ -8,32 +8,40 @@
   </div>
   <div class="actions">
     <label class="inline"><input type="checkbox" id="follow" checked> Follow</label>
+    <label class="inline"><input type="checkbox" id="wrap" data-wrap-target="log" checked>
+      Wrap</label>
     <a class="button" href="/instances/{{ instance.id }}/edit">Edit</a>
     <a class="button" href="/">Back</a>
   </div>
 </div>
 
-<pre id="log" class="log">{{ initial }}</pre>
+<pre id="log" class="log"></pre>
 
+<script src="/static/log-controls.js"></script>
 <script>
 (function () {
-  const log = document.getElementById('log');
-  const follow = document.getElementById('follow');
+  const pane = createLogPane(document.getElementById('log'),
+                             document.getElementById('follow'));
   const source = new EventSource('/instances/{{ instance.id }}/logs/stream');
+  let closedOnPurpose = false;
 
-  source.onmessage = function (event) {
-    log.textContent += event.data + '\n';
-    // Trim so a long-running server does not grow the DOM without bound.
-    if (log.textContent.length > 400000) {
-      log.textContent = log.textContent.slice(-300000);
-    }
-    if (follow.checked) log.scrollTop = log.scrollHeight;
-  };
-  source.onerror = function () {
-    log.textContent += '\n[stream closed — reload to reconnect]\n';
+  source.addEventListener('line', function (event) { pane.append(event.data); });
+
+  // The container stopped: there is nothing more to follow.
+  source.addEventListener('end', function () {
+    closedOnPurpose = true;
     source.close();
+    pane.append('');
+    pane.append('[log ended — reload to follow again]');
+  });
+
+  source.onerror = function () {
+    // Never auto-reconnect: it would replay the tail on top of itself.
+    source.close();
+    if (closedOnPurpose) return;
+    pane.append('');
+    pane.append('[stream closed — reload to reconnect]');
   };
-  log.scrollTop = log.scrollHeight;
 })();
 </script>
 {% endblock %}

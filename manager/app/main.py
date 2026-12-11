@@ -6,13 +6,14 @@ car is lives behind the adapter returned by `instance.adapter`.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import re
 import tempfile
+import threading
 from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
+from queue import Queue
 
 
 from fastapi import Depends, FastAPI, File, Form, Request, UploadFile
@@ -36,6 +37,7 @@ from .games import DEFAULT_GAME, all_adapters, get_adapter
 from .instances import Instance, InstanceError, InstanceStore
 from .mods import ModError, iter_packages
 from .steam import SteamCmd, SteamError, is_installed
+from .streams import SSE_HEADERS, STREAM_END, drain, offer, sse
 
 HERE = Path(__file__).resolve().parent
 
@@ -59,7 +61,12 @@ guard = Depends(requires_auth)
 
 
 def render(request: Request, template: str, **context) -> HTMLResponse:
-    return templates.TemplateResponse(request, template, context)
+    response = templates.TemplateResponse(request, template, context)
+    # Pages pair with server-routed behaviour (e.g. an SSE stream); a cached
+    # page HTML leaves the browser running against endpoints that no longer
+    # exist. These responses are per-session and cheap to re-render.
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 def _instance(instance_id: str) -> Instance:
@@ -410,45 +417,66 @@ def lifecycle(instance_id: str, action: str):
 @app.get("/instances/{instance_id}/logs", response_class=HTMLResponse,
          dependencies=[guard])
 def logs_page(request: Request, instance_id: str):
-    instance = _instance(instance_id)
-    return render(request, "logs.html", instance=instance,
-                  initial=docker_ctl.tail(instance))
+    # The log itself arrives over the stream, which starts with the recent
+    # tail: rendering that tail here as well would show it twice.
+    return render(request, "logs.html", instance=_instance(instance_id))
+
+
+# Lines buffered per log viewer; a stalled tab drops its oldest.
+_LOG_BUFFER = 1000
 
 
 @app.get("/instances/{instance_id}/logs/stream", dependencies=[guard])
 async def logs_stream(instance_id: str):
+    """Container log as SSE: `line` events, then `end` when the container
+    stops. Docker is read on a thread of its own, and leaving the page closes
+    the Docker stream under it so that thread exits too."""
     instance = _instance(instance_id)
+    follower = docker_ctl.follow(instance)
+    queue: Queue = Queue(maxsize=_LOG_BUFFER)
+
+    def pump() -> None:
+        try:
+            for line in follower:
+                offer(queue, {"event": "line", "data": line})
+        except Exception as exc:  # noqa: BLE001 - surface it in the pane
+            offer(queue, {"event": "line", "data": f"(log stream failed: {exc})"})
+        finally:
+            offer(queue, {"event": "end"})
+            offer(queue, STREAM_END)
 
     async def events():
-        queue: asyncio.Queue[str | None] = asyncio.Queue(maxsize=1000)
-        loop = asyncio.get_running_loop()
-
-        def pump() -> None:
-            try:
-                for line in docker_ctl.follow(instance):
-                    loop.call_soon_threadsafe(queue.put_nowait, line)
-            finally:
-                loop.call_soon_threadsafe(queue.put_nowait, None)
-
-        await asyncio.get_running_loop().run_in_executor(None, lambda: None)
-        task = loop.run_in_executor(None, pump)
+        threading.Thread(target=pump, daemon=True,
+                         name=f"logs-{instance.id}").start()
         try:
-            while True:
-                line = await queue.get()
-                if line is None:
-                    break
-                yield f"data: {line}\n\n"
+            async for frame in drain(queue):
+                yield frame
         finally:
-            task.cancel()
+            follower.close()
 
     return StreamingResponse(events(), media_type="text/event-stream",
-                             headers={"Cache-Control": "no-cache",
-                                      "X-Accel-Buffering": "no"})
+                             headers=SSE_HEADERS)
 
 
 # --------------------------------------------------------------------------- #
 # steam
 # --------------------------------------------------------------------------- #
+
+
+def _status_frame(job) -> str:
+    """The job's summary state, sent before anything streams so a page loaded
+    mid-job (or after it finished) can render the badge and guard form."""
+    if job is None:
+        state, exit_code, needs_guard, title = "idle", None, False, ""
+    elif job.finished:
+        state, exit_code = "finished", job.exit_code
+        needs_guard, title = False, job.title
+    else:
+        state, exit_code, needs_guard, title = "running", None, job.needs_guard, job.title
+    return sse("status", json.dumps({
+        "title": title, "state": state,
+        "exit_code": exit_code, "needs_guard": needs_guard,
+    }))
 
 
 @app.get("/steam", response_class=HTMLResponse, dependencies=[guard])
@@ -464,8 +492,7 @@ def steam_page(request: Request):
         })
     return render(request, "steam.html", libraries=libraries,
                   library=settings.host_library_dir,
-                  have_credentials=bool(settings.steam_user),
-                  job=steamcmd.job)
+                  have_credentials=bool(settings.steam_user))
 
 
 @app.post("/steam/install", dependencies=[guard])
@@ -487,6 +514,9 @@ def steam_install(game: str = Form(DEFAULT_GAME), verify_files: str = Form("")):
 
 @app.post("/steam/guard", dependencies=[guard])
 def steam_guard(code: str = Form(...)):
+    """Answer the Steam Guard prompt. The form posts via HTMX into a small
+    message slot; hiding the form itself rides the guard-accepted stream event,
+    so nothing else on the page (input state, log scroll) is disturbed."""
     job = steamcmd.job
     if job is None:
         return PlainTextResponse("No Steam job is running", status_code=400)
@@ -494,7 +524,7 @@ def steam_guard(code: str = Form(...)):
         job.send(code)
     except SteamError as exc:
         return PlainTextResponse(str(exc), status_code=400)
-    return RedirectResponse("/steam", status_code=303)
+    return HTMLResponse("")
 
 
 @app.post("/steam/cancel", dependencies=[guard])
@@ -504,10 +534,36 @@ def steam_cancel():
     return RedirectResponse("/steam", status_code=303)
 
 
-@app.get("/steam/job", response_class=HTMLResponse, dependencies=[guard])
-def steam_job(request: Request):
-    """Polled fragment: steamcmd output plus the Guard prompt when it appears."""
-    return render(request, "_job.html", job=steamcmd.job)
+@app.get("/steam/job/stream", dependencies=[guard])
+async def steam_job_stream():
+    """Steamcmd job as an SSE stream: a status frame, the buffered log, then
+    live line/guard events until the job exits. The page never repaints itself,
+    which is what keeps log scroll and half-typed Guard codes alive."""
+    job = steamcmd.job
+
+    if job is None:
+        async def idle_only():
+            # The client closes the EventSource on an idle status, so ending
+            # the stream here cannot turn into a reconnect loop.
+            yield _status_frame(None)
+        return StreamingResponse(idle_only(), media_type="text/event-stream",
+                                 headers=SSE_HEADERS)
+
+    async def events():
+        queue, replay = job.subscribe()
+        try:
+            yield _status_frame(job)
+            for line in replay:
+                yield sse("line", line)
+            # Not `if job.finished: return` -- a job finishing just after we
+            # subscribed has its last lines in the queue, not in the replay.
+            async for frame in drain(queue):
+                yield frame
+        finally:
+            job.unsubscribe(queue)
+
+    return StreamingResponse(events(), media_type="text/event-stream",
+                             headers=SSE_HEADERS)
 
 
 # --------------------------------------------------------------------------- #

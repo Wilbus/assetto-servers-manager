@@ -25,8 +25,12 @@ import threading
 import time
 import urllib.request
 from collections import deque
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
+from queue import Queue
+
+from .streams import STREAM_END, offer
 
 STEAMCMD_URL = "https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz"
 
@@ -37,6 +41,13 @@ PASSWORD_PROMPT = re.compile(r"password:\s*$", re.I)
 
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\r")
 
+# Per-subscriber event buffer. A wedged browser tab must never stall the
+# steamcmd pump, so slow subscribers drop their oldest events instead of
+# blocking append().
+_EVENT_BUFFER = 1000
+
+__all__ = ["STREAM_END", "Job", "SteamCmd", "SteamError", "is_installed"]
+
 
 class SteamError(Exception):
     """A problem the operator can act on."""
@@ -44,7 +55,12 @@ class SteamError(Exception):
 
 @dataclass
 class Job:
-    """One steamcmd run, streamed to the UI."""
+    """One steamcmd run, streamed to the UI.
+
+    Output lines are buffered in `lines` and fanned out to subscriber queues as
+    event dicts ({"event": ..., "data": ...}) so the UI can follow the job over
+    an SSE stream without repainting the page.
+    """
 
     title: str
     lines: deque = field(default_factory=lambda: deque(maxlen=2000))
@@ -53,8 +69,72 @@ class Job:
     needs_guard: bool = False
     started: float = field(default_factory=time.time)
     _lock: threading.Lock = field(default_factory=threading.Lock)
+    _subscribers: list = field(default_factory=list)
     _fd: int | None = None
     _pid: int | None = None
+    _cancelled: bool = False
+
+    # -- streaming -----------------------------------------------------------
+
+    def subscribe(self) -> tuple[Queue, list[str]]:
+        """Attach an event queue and get the log so far.
+
+        Both happen under one lock, so replaying the returned lines and then
+        draining the queue can neither miss nor duplicate a line. A job that
+        has already finished queues its done event straight away, so draining
+        always ends the same way whichever side of the finish we landed on.
+        """
+        queue: Queue = Queue(maxsize=_EVENT_BUFFER)
+        with self._lock:
+            if self.finished:
+                offer(queue, {"event": "done", "data": str(self.exit_code)})
+                offer(queue, STREAM_END)
+            else:
+                self._subscribers.append(queue)
+            return queue, list(self.lines)
+
+    def unsubscribe(self, queue: Queue) -> None:
+        with self._lock:
+            with suppress(ValueError):
+                self._subscribers.remove(queue)
+
+    def subscriber_count(self) -> int:
+        with self._lock:
+            return len(self._subscribers)
+
+    def _publish(self, event: dict) -> None:
+        """Fan out to every subscriber. Caller must hold _lock.
+
+        Never blocks: a full queue drops its oldest event. That is always
+        better than backing the pump thread up against a dead client.
+        """
+        for queue in self._subscribers:
+            offer(queue, event)
+
+    def _finish(self, exit_code: int | None, message: str) -> None:
+        """Log the outcome, mark the job finished and close every subscriber.
+
+        The closing line goes into the log *before* `finished` flips: a stream
+        that sees `finished` replays the log and stops, so the line must
+        already be there or that stream would never show it.
+        """
+        self.exit_code = exit_code
+        self.needs_guard = False
+        self.append(message)
+        with self._lock:
+            self.finished = True
+            for queue in self._subscribers:
+                offer(queue, {"event": "done", "data": str(exit_code)})
+                offer(queue, STREAM_END)
+
+    def prompt_guard(self) -> None:
+        """Steam Guard is being asked for on the terminal."""
+        with self._lock:
+            if not self.needs_guard:
+                self._publish({"event": "guard"})
+            self.needs_guard = True
+
+    # -- running -------------------------------------------------------------
 
     def append(self, text: str) -> None:
         with self._lock:
@@ -62,6 +142,7 @@ class Job:
                 cleaned = _ANSI.sub("", line).rstrip()
                 if cleaned:
                     self.lines.append(cleaned)
+                    self._publish({"event": "line", "data": cleaned})
 
     def snapshot(self) -> list[str]:
         with self._lock:
@@ -72,9 +153,14 @@ class Job:
         if self._fd is None or self.finished:
             raise SteamError("That job is no longer accepting input")
         os.write(self._fd, (text.strip() + "\n").encode())
-        self.needs_guard = False
+        with self._lock:
+            self.needs_guard = False
+            self._publish({"event": "guard-accepted"})
 
     def cancel(self) -> None:
+        # Flag first: a job still downloading steamcmd has no pid yet, and
+        # checks this before it spawns.
+        self._cancelled = True
         if self._pid and not self.finished:
             try:
                 os.kill(self._pid, signal.SIGTERM)
@@ -141,19 +227,46 @@ class SteamCmd:
     def install_app(self, *, library: Path, app_id: int, install_dir: str,
                     username: str, password: str, validate: bool = True,
                     platform: str = "windows") -> Job:
-        """Start an app_update. Returns immediately; watch the Job for output."""
+        """Start an app_update. Returns immediately; watch the Job for output.
+
+        Problems the operator can fix before anything runs are raised here.
+        Everything slow (downloading steamcmd on first use, then the update
+        itself) happens on a background thread and reports through the job's
+        log, so the page can follow it from the start.
+        """
+        library = Path(library)
         with self._lock:
             if self._job and not self._job.finished:
                 raise SteamError("A Steam job is already running")
-
-            library = Path(library)
-            job = Job(title=f"Installing app {app_id}")
-            script = self.ensure_installed(library, job.append)
-
             if not username:
                 raise SteamError(
                     "No Steam account configured. Set STEAM_USER and STEAM_PASS "
                     "— this app is licence-gated, so anonymous login will not work.")
+            if not library.is_dir():
+                raise SteamError(f"Steam library {library} does not exist")
+            if not os.access(library, os.W_OK):
+                raise SteamError(
+                    f"Steam library {library} is not writable by the manager. "
+                    "It must be mounted read-write.")
+
+            job = Job(title=f"Installing app {app_id}")
+            self._job = job
+        threading.Thread(
+            target=self._run, daemon=True, name=f"steamcmd-{app_id}",
+            kwargs={"job": job, "library": library, "app_id": app_id,
+                    "install_dir": install_dir, "username": username,
+                    "password": password, "validate": validate,
+                    "platform": platform},
+        ).start()
+        return job
+
+    def _run(self, *, job: Job, library: Path, app_id: int, install_dir: str,
+             username: str, password: str, validate: bool, platform: str) -> None:
+        try:
+            script = self.ensure_installed(library, job.append)
+            if job._cancelled:
+                job._finish(None, "Cancelled.")
+                return
 
             target = library / "steamapps" / "common" / install_dir
             target.mkdir(parents=True, exist_ok=True)
@@ -183,11 +296,15 @@ class SteamCmd:
             }
 
             job.append(f"$ {_redact(argv, password)}")
-            self._spawn(job, argv, env, cwd=self.steamcmd_dir(library))
-            self._job = job
-            return job
+            process, fd = self._spawn(job, argv, env, cwd=self.steamcmd_dir(library))
+        except Exception as exc:  # noqa: BLE001 - the job must always finish
+            job._finish(None, f"Steam job failed: {exc}")
+            return
+        self._pump(job, process, fd)
 
-    def _spawn(self, job: Job, argv: list[str], env: dict, cwd: Path) -> None:
+    @staticmethod
+    def _spawn(job: Job, argv: list[str], env: dict,
+               cwd: Path) -> tuple[subprocess.Popen, int]:
         # A pty, not a pipe: steamcmd only prompts for the Guard code when it
         # believes it is attached to a terminal, and prompts without a newline.
         primary, secondary = pty.openpty()
@@ -204,9 +321,9 @@ class SteamCmd:
 
         job._fd = primary
         job._pid = process.pid
-
-        threading.Thread(target=self._pump, args=(job, process, primary),
-                         daemon=True).start()
+        if job._cancelled:  # cancelled while we were starting it
+            job.cancel()
+        return process, primary
 
     @staticmethod
     def _pump(job: Job, process: subprocess.Popen, fd: int) -> None:
@@ -228,22 +345,20 @@ class SteamCmd:
                     job.append(text)
                     tail = (tail + _ANSI.sub("", text))[-200:]
                     if GUARD_PROMPT.search(tail):
-                        job.needs_guard = True
+                        job.prompt_guard()
                         tail = ""
                 elif process.poll() is not None:
                     break
         finally:
-            job.exit_code = process.wait()
-            job.finished = True
-            job.needs_guard = False
+            exit_code = process.wait()
+            job._fd = None
             try:
                 os.close(fd)
             except OSError:
                 pass
-            job._fd = None
-            job.append(
-                "Done." if job.exit_code == 0
-                else f"steamcmd exited with status {job.exit_code}.")
+            job._finish(exit_code,
+                        "Done." if exit_code == 0
+                        else f"steamcmd exited with status {exit_code}.")
 
 
 def _redact(argv: list[str], password: str) -> str:

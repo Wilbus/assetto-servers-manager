@@ -7,6 +7,10 @@ restart a non-event -- servers keep running, and the UI picks them straight back
 
 from __future__ import annotations
 
+import codecs
+import re
+import threading
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import Iterator
 
@@ -24,6 +28,10 @@ LABEL_GAME = "acevo.game"
 # Where an instance's materialised mods appear inside its container. The
 # entrypoint links this into the wine prefix; both sides must agree on it.
 MODS_BIND = "/mods"
+
+
+# Colour codes and cursor movement: noise in a <pre>.
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 
 class DockerError(Exception):
@@ -291,26 +299,81 @@ class DockerController:
 
     # -- logs ----------------------------------------------------------------
 
-    def tail(self, instance: Instance, lines: int = 200) -> str:
-        container = self.find(instance)
-        if container is None:
-            return "(no container yet — press Start)"
-        try:
-            return container.logs(tail=lines).decode("utf-8", "replace")
-        except APIError as exc:
-            return f"(could not read logs: {exc})"
+    def follow(self, instance: Instance, tail: int = 200) -> LogFollow:
+        """Live log lines for SSE: the last `tail` lines, then new ones until
+        the container stops or the follower is closed."""
+        return LogFollow(self, instance, tail)
 
-    def follow(self, instance: Instance, tail: int = 200) -> Iterator[str]:
-        """Stream log lines for SSE. Ends when the container stops."""
-        container = self.find(instance)
-        if container is None:
-            yield "(no container yet — press Start)"
-            return
+
+class LogFollow:
+    """Iterate a container's log as clean text lines; close() from any thread.
+
+    Docker hands back raw chunks: one can hold several lines, part of a line,
+    or half of a multi-byte character. Iterating reassembles whole lines.
+
+    The read blocks inside the Docker socket while the server is quiet, so the
+    only way to stop the reader thread when the browser leaves is to close
+    the socket under it, which is what close() does.
+    """
+
+    def __init__(self, controller: DockerController, instance: Instance,
+                 tail: int) -> None:
+        self._controller = controller
+        self._instance = instance
+        self._tail = tail
+        self._lock = threading.Lock()
+        self._stream = None
+        self._closed = False
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            stream, self._stream = self._stream, None
+        if stream is not None:
+            with suppress(Exception):  # already closed by the daemon
+                stream.close()
+
+    def __iter__(self) -> Iterator[str]:
         try:
-            for chunk in container.logs(stream=True, follow=True, tail=tail):
-                yield chunk.decode("utf-8", "replace").rstrip("\n")
-        except APIError as exc:
-            yield f"(log stream ended: {exc})"
+            container = self._controller.find(self._instance)
+            if container is None:
+                yield "(no container yet — press Start)"
+                return
+            stream = container.logs(stream=True, follow=True, tail=self._tail)
+        except (APIError, DockerError) as exc:
+            yield f"(could not read logs: {exc})"
+            return
+
+        with self._lock:
+            if self._closed:  # the browser left while we were connecting
+                with suppress(Exception):
+                    stream.close()
+                return
+            self._stream = stream
+
+        decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        partial = ""
+        try:
+            for chunk in stream:
+                partial += decoder.decode(chunk)
+                *complete, partial = partial.split("\n")
+                for line in complete:
+                    yield _clean_line(line)
+            partial += decoder.decode(b"", final=True)
+            if partial:
+                yield _clean_line(partial)
+        except Exception as exc:  # noqa: BLE001 - shown in the pane
+            if not self._closed:
+                yield f"(log stream ended: {exc})"
+        finally:
+            self.close()
+
+
+def _clean_line(line: str) -> str:
+    """What a terminal would show: progress bars redraw with a bare \\r, so
+    only the text after the last one is still visible."""
+    line = _ANSI.sub("", line).rstrip("\r")
+    return line.rsplit("\r", 1)[-1]
 
 
 def _explain(exc: APIError) -> str:

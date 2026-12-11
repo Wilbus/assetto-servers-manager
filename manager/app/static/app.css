@@ -1,3 +1,7 @@
+/* The hidden attribute loses to any author `display` rule (.actions and
+   .car-tools are flex), so scripts toggling .hidden would do nothing. */
+[hidden] { display: none !important; }
+
 /* Small hand-rolled sheet: no build step, no external fonts. */
 :root {
   --bg: #f6f7f9;
@@ -193,5 +197,7 @@ th { font-size: 0.8rem; color: var(--muted); font-weight: 600; }
   margin: 0;
 }
 .log.short { height: 260px; }
+/* unwrapped logs scroll sideways instead of folding long lines */
+.log.nowrap { white-space: pre; word-break: normal; }
 .guard { margin-bottom: 0.75rem; }
 .guard input { max-width: 200px; }

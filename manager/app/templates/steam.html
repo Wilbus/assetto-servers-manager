@@ -32,7 +32,126 @@
 </div>
 {% endfor %}
 
-<div class="card" id="job" hx-get="/steam/job" hx-trigger="every 2s" hx-swap="innerHTML">
-  {% include "_job.html" %}
+<div class="card">
+  <h2><span id="job-title">steamcmd</span>
+    <span id="job-badge" class="badge running" hidden></span></h2>
+  <p class="muted" id="job-idle">No Steam job has run yet.</p>
+
+  <div id="guard-form" class="guard" hidden>
+    <p class="warn"><strong>Steam Guard code required.</strong>
+      Check your email or authenticator app.</p>
+    <form id="guard" hx-post="/steam/guard" hx-target="#guard-msg" hx-swap="innerHTML">
+      <label for="code">Code</label>
+      <input id="code" name="code" autocomplete="one-time-code" required>
+      <button type="submit" class="primary">Submit</button>
+    </form>
+    <div id="guard-msg" class="error"></div>
+  </div>
+
+  <div class="car-tools" id="log-tools" hidden>
+    <label class="inline"><input type="checkbox" id="follow" checked> Follow</label>
+    <label class="inline"><input type="checkbox" id="wrap" data-wrap-target="joblog" checked>
+      Wrap</label>
+  </div>
+  <pre id="joblog" class="log short" hidden></pre>
+
+  <form method="post" action="/steam/cancel" class="actions" id="cancel-form" hidden>
+    <button type="submit" class="danger">Cancel</button>
+  </form>
 </div>
+
+<script src="/static/log-controls.js"></script>
+<script>
+(function () {
+  const title = document.getElementById('job-title');
+  const badge = document.getElementById('job-badge');
+  const idle = document.getElementById('job-idle');
+  const guard = document.getElementById('guard-form');
+  const guardMsg = document.getElementById('guard-msg');
+  const code = document.getElementById('code');
+  const log = document.getElementById('joblog');
+  const follow = document.getElementById('follow');
+  const tools = document.getElementById('log-tools');
+  const cancelForm = document.getElementById('cancel-form');
+  const pane = createLogPane(log, follow);
+  const source = new EventSource('/steam/job/stream');
+  // Once the stream ends on purpose, a racing server-side close must not
+  // print the reconnect hint under a finished or absent job.
+  let closedOnPurpose = false;
+
+  function setBadge(text, cls) {
+    badge.hidden = !text;
+    badge.textContent = text;
+    badge.className = 'badge ' + cls;
+  }
+
+  // exit_code is null when the job never got as far as running steamcmd.
+  function showExit(exitCode) {
+    setBadge(exitCode === null ? 'failed' : 'exit ' + exitCode,
+             exitCode === 0 ? 'running' : 'failed');
+  }
+
+  function closeStream() {
+    closedOnPurpose = true;
+    source.close();
+    pane.flush();
+  }
+
+  function showGuard() {
+    guard.hidden = false;
+    code.focus();
+  }
+
+  function hideGuard() {
+    guard.hidden = true;
+    code.value = '';
+    guardMsg.innerHTML = '';
+  }
+
+  source.addEventListener('status', function (event) {
+    const status = JSON.parse(event.data);
+    if (status.title) title.textContent = status.title;
+    const isIdle = status.state === 'idle';
+    idle.hidden = !isIdle;
+    log.hidden = tools.hidden = isIdle;
+    cancelForm.hidden = status.state !== 'running';
+    if (status.state === 'running') {
+      setBadge('running', 'running');
+      if (status.needs_guard) showGuard();
+    } else if (status.state === 'finished') {
+      // Keep listening: the replayed log follows this frame, then 'done'
+      // closes the stream. Closing here would drop the replay.
+      showExit(status.exit_code);
+    } else {
+      closeStream();
+    }
+  });
+
+  source.addEventListener('line', function (event) { pane.append(event.data); });
+  source.addEventListener('guard', showGuard);
+  source.addEventListener('guard-accepted', hideGuard);
+
+  source.addEventListener('done', function (event) {
+    showExit(event.data === 'None' ? null : Number(event.data));
+    cancelForm.hidden = true;
+    hideGuard();
+    closeStream();
+  });
+
+  source.onerror = function () {
+    // A dropped stream would otherwise reconnect and replay the whole log.
+    source.close();
+    if (closedOnPurpose) return;
+    pane.append('');
+    pane.append('[stream closed — reload to reconnect]');
+  };
+
+  // Surface Guard errors (bad/expired code) without disturbing the input.
+  document.getElementById('guard').addEventListener('htmx:responseError',
+    function (event) {
+      guardMsg.textContent = event.detail.xhr.responseText ||
+        'The manager refused that code.';
+    });
+})();
+</script>
 {% endblock %}
