@@ -338,6 +338,12 @@ class AcEvoAdapter:
             Field("Server.SpectatorPassword", "Spectator password", "password", "Server"),
             Field("Event.SelectedSessionTypeValue", "Game mode", "select", "Event",
                   options=GAME_TYPES,
+                  # The mode decides the track list and the session set, so a change
+                  # re-renders the mode-dependent region in place. Relative to this
+                  # page: /instances/<id>/edit -> /instances/<id>/edit/mode-fragment.
+                  hx={"hx-get": "edit/mode-fragment",
+                      "hx-target": "#mode-dependent", "hx-swap": "outerHTML",
+                      "hx-include": "#edit-form"},
                   help="Changing this changes the available tracks and sessions."),
             Field("Event.SelectedWeatherTypeValue", "Weather", "select", "Event",
                   options=WEATHER_TYPES),

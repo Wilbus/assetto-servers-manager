@@ -219,6 +219,45 @@ else:
     def free():
         return store.load_config(instance)["Sessions"]["FreeroamSession"]
 
+    # The mode and track dropdowns re-render the mode-dependent region live via
+    # HTMX, so a mode switch must offer the right tracks without a save. The
+    # request mimics what htmx sends: the picked mode plus the whole form, of
+    # which cars_present is the marker.
+    frag = f"/instances/{instance_id}/edit/mode-fragment"
+
+    r = client.get(frag, params={"cars_present": "1",
+                                 "Event.SelectedSessionTypeValue":
+                                     "GameModeType_FREEROAM"})
+    check("fragment offers the freeroam tracks",
+          "Adenau" in r.text and "Müllenbach" in r.text, r.text[-300:])
+    check("fragment shows the freeroam section",
+          "Traffic quantity" in r.text and "freeroam_present" in r.text)
+    check("fragment hides the sessions table",
+          'class="sessions"' not in r.text)
+
+    r = client.get(frag, params={"cars_present": "1",
+                                 "Event.SelectedSessionTypeValue":
+                                     "GameModeType_PRACTICE",
+                                 "Event.SelectedTrackValue":
+                                     adapter.track_value(cota),
+                                 "Sessions.PracticeSession.Length": "1234"})
+    check("fragment offers the practice tracks",
+          "Circuit Of The Americas" in r.text)
+    check("fragment shows the sessions table", 'class="sessions"' in r.text)
+    check("fragment drops the freeroam section",
+          "freeroam_present" not in r.text)
+    check("fragment keeps the picked track",
+          f'value="{adapter.track_value(cota)}" selected' in r.text,
+          r.text[-300:])
+    check("fragment keeps in-flight session edits",
+          'name="Sessions.PracticeSession.Length" value="1234"' in r.text,
+          r.text[-400:])
+
+    r = client.get(frag)
+    check("fragment falls back to the saved mode",
+          'value="GameModeType_RACE_WEEKEND" selected' in r.text,
+          r.text[-300:])
+
     # As a config saved before the mode existed.
     old = store.load_config(instance)
     old["Sessions"].pop("FreeroamSession", None)

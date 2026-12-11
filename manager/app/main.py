@@ -10,8 +10,10 @@ import asyncio
 import json
 import re
 import tempfile
+from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
+
 
 from fastapi import Depends, FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import (
@@ -185,6 +187,32 @@ def edit_form(request: Request, instance_id: str, saved: bool = False):
     return _render_edit(request, instance, cfg, saved=saved, errors=errors)
 
 
+def _mode_context(instance: Instance, cfg: dict, catalog: dict) -> dict:
+    """The mode-dependent part of the edit form's context.
+
+    `cfg` may be the saved config or a view overlaid with an in-flight form, so
+    the same computation serves the page load and the HTMX fragment that
+    re-renders this region when the mode or the track changes.
+    """
+    adapter = instance.adapter
+    game_type = cfg.get("Event", {}).get("SelectedSessionTypeValue", "")
+    events = catalog["events"].get(game_type, [])
+    emitted = acevo_args.GAME_TYPE_SESSIONS.get(game_type, [])
+    freeroam = "FreeroamSession" in emitted
+    # Spawns belong to the selected track; right after a mode switch the saved
+    # track is still the old mode's, and the browser will preselect the first one.
+    track = cfg.get("Event", {}).get("SelectedTrackValue")
+    current = next((e for e in events if adapter.track_value(e) == track),
+                   events[0] if events else {})
+    return {
+        "sections": ["Server", "Event"] + (["Freeroam"] if freeroam else []),
+        "freeroam": freeroam,
+        "spawns": current.get("spawns", []),
+        "events": events,
+        "emitted_sessions": emitted,
+    }
+
+
 def _render_edit(request: Request, instance: Instance, cfg: dict, *,
                  saved: bool = False, errors: list[str] | None = None,
                  notice: str | None = None, rejected: bool = False):
@@ -193,17 +221,6 @@ def _render_edit(request: Request, instance: Instance, cfg: dict, *,
     installed = is_installed(game_dir, adapter.executable)
     catalog = (adapter.catalog(game_dir, settings.mods_dir) if installed
                else {"cars": [], "events": {}})
-    game_type = cfg.get("Event", {}).get("SelectedSessionTypeValue", "")
-
-    events = catalog["events"].get(game_type, [])
-    emitted = acevo_args.GAME_TYPE_SESSIONS.get(game_type, [])
-    freeroam = "FreeroamSession" in emitted
-
-    # Spawns belong to the selected track; right after a mode switch the saved
-    # track is still the old mode's, and the browser will preselect the first one.
-    track = cfg.get("Event", {}).get("SelectedTrackValue")
-    current = next((e for e in events if adapter.track_value(e) == track),
-                   events[0] if events else {})
 
     try:
         status = docker_ctl.status(instance)
@@ -216,14 +233,9 @@ def _render_edit(request: Request, instance: Instance, cfg: dict, *,
         instance=instance,
         cfg=cfg,
         fields=adapter.fields(),
-        sections=["Server", "Event"] + (["Freeroam"] if freeroam else []),
-        freeroam=freeroam,
-        spawns=current.get("spawns", []),
-        events=events,
         track_value=adapter.track_value,
         cars=catalog["cars"],
         car_state={c.get("name"): c for c in cfg.get("Event", {}).get("Cars", [])},
-        emitted_sessions=emitted,
         session_keys=["PracticeSession", "QualifyingSession",
                       "WarmupSession", "RaceSession"],
         installed=installed,
@@ -235,6 +247,46 @@ def _render_edit(request: Request, instance: Instance, cfg: dict, *,
         notice=notice,
         rejected=rejected,
         get=_dotted,
+        **_mode_context(instance, cfg, catalog),
+    )
+
+
+@app.get("/instances/{instance_id}/edit/mode-fragment", response_class=HTMLResponse,
+         dependencies=[guard])
+def mode_fragment(request: Request, instance_id: str):
+    """The edit form's mode-dependent region, re-rendered by HTMX when the game
+    mode or the track changes, so the track list follows the selection live.
+
+    The request carries the whole form (`hx-include`), so what the user has
+    typed in the region is re-rendered with it instead of reset to the saved
+    values.
+    """
+    instance = _instance(instance_id)
+    adapter = instance.adapter
+    cfg = store.load_config(instance)
+    form: dict[str, list[str]] = {}
+    for key, value in request.query_params.multi_items():
+        form.setdefault(key, []).append(value)
+    # A real fragment request always carries the form's hidden marker. Without
+    # it (a direct URL hit) apply_form would turn every absent checkbox into an
+    # explicit "off", so the view falls back to the saved config.
+    view = (adapter.apply_form(deepcopy(cfg), form) if "cars_present" in form
+            else cfg)
+
+    game_dir = store.game_dir(instance)
+    installed = is_installed(game_dir, adapter.executable)
+    catalog = (adapter.catalog(game_dir, settings.mods_dir) if installed
+               else {"cars": [], "events": {}})
+
+    return render(
+        request, "edit_mode_fragment.html",
+        cfg=view,
+        fields=adapter.fields(),
+        track_value=adapter.track_value,
+        session_keys=["PracticeSession", "QualifyingSession",
+                      "WarmupSession", "RaceSession"],
+        get=_dotted,
+        **_mode_context(instance, view, catalog),
     )
 
 

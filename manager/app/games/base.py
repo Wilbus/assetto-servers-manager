@@ -43,6 +43,7 @@ class Field:
     help: str = ""
     minimum: int | None = None
     maximum: int | None = None
+    hx: dict[str, str] | None = None  # extra attributes for reactive fields
 
 
 @runtime_checkable

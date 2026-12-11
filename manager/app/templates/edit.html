@@ -35,7 +35,8 @@
   </div>
 {% endif %}
 
-<form class="form" method="post" action="/instances/{{ instance.id }}/edit">
+<form class="form" id="edit-form" method="post"
+       action="/instances/{{ instance.id }}/edit">
   <input type="hidden" name="cars_present" value="1">
 
   <div class="card">
@@ -44,112 +45,9 @@
     <input id="display_name" name="display_name" value="{{ instance.name }}">
   </div>
 
-  {% for section in sections %}
-  <div class="card">
-    <h2>{{ section }}</h2>
-    <div class="grid">
-      {% for field in fields if field.section == section %}
-        {% set value = get(cfg, field.path) %}
-        <div class="field">
-          <label for="{{ field.path }}">{{ field.label }}</label>
-          {% if field.kind == "select" %}
-            <select id="{{ field.path }}" name="{{ field.path }}">
-              {% for opt_value, opt_label in field.options %}
-                <option value="{{ opt_value }}" {% if value == opt_value %}selected{% endif %}>
-                  {{ opt_label }}</option>
-              {% endfor %}
-            </select>
-          {% elif field.kind == "bool" %}
-            <input type="checkbox" id="{{ field.path }}" name="{{ field.path }}"
-                   {% if value %}checked{% endif %}>
-          {% elif field.kind == "int" %}
-            <input type="number" id="{{ field.path }}" name="{{ field.path }}"
-                   value="{{ value if value is not none else '' }}"
-                   {% if field.minimum is not none %}min="{{ field.minimum }}"{% endif %}
-                   {% if field.maximum is not none %}max="{{ field.maximum }}"{% endif %}>
-          {% else %}
-            <input type="{{ 'password' if field.kind == 'password' else 'text' }}"
-                   id="{{ field.path }}" name="{{ field.path }}"
-                   value="{{ value if value is not none else '' }}"
-                   autocomplete="off">
-          {% endif %}
-          {% if field.help %}<p class="hint">{{ field.help }}</p>{% endif %}
-        </div>
-      {% endfor %}
-
-      {% if section == "Event" %}
-        <div class="field wide">
-          <label for="track">Track</label>
-          <select id="track" name="Event.SelectedTrackValue">
-            {% set current = get(cfg, "Event.SelectedTrackValue") %}
-            {% if not events %}
-              <option value="{{ current or '' }}">{{ current or 'no event list available' }}</option>
-            {% endif %}
-            {% for event in events %}
-              {% set value = track_value(event) %}
-              <option value="{{ value }}" {% if value == current %}selected{% endif %}>
-                {{ event.track }} — {{ event.layout }} ({{ event.max_pit_slot }} pits,
-                {{ event.track_length }} m)
-              </option>
-            {% endfor %}
-          </select>
-          <p class="hint">The track list follows the selected game mode. Save after
-            changing the mode to load that mode's tracks.</p>
-        </div>
-      {% elif section == "Freeroam" %}
-        <div class="field">
-          <label for="spawn">Spawn</label>
-          {% set spawn = get(cfg, "Sessions.FreeroamSession.SelectedSpawnValue") %}
-          <select id="spawn" name="Sessions.FreeroamSession.SelectedSpawnValue">
-            {% if not spawns %}
-              <option value="{{ spawn or '' }}">{{ spawn or 'no spawn list available' }}</option>
-            {% endif %}
-            {% for s in spawns %}
-              <option value="{{ s.name }}" {% if s.name == spawn %}selected{% endif %}>
-                {{ s.name }} ({{ s.max_pit_slot }} slots)</option>
-            {% endfor %}
-          </select>
-        </div>
-        {# An unticked checkbox submits nothing, so say the section was shown. #}
-        <input type="hidden" name="freeroam_present" value="1">
-      {% endif %}
-    </div>
-  </div>
-  {% endfor %}
-
-  {% if not freeroam %}
-  <div class="card">
-    <h2>Sessions</h2>
-    <p class="hint">Only the sessions this game mode emits are sent to the server;
-      the rest are kept in the file but greyed out.</p>
-    <table class="sessions">
-      <thead>
-        <tr><th>Session</th><th>Length&nbsp;(s)</th><th>Laps</th><th>Hour</th>
-            <th>Min</th><th>Time&nbsp;×</th><th>Box&nbsp;wait</th><th>Overtime</th>
-            <th>Timed</th></tr>
-      </thead>
-      <tbody>
-        {% for key in session_keys %}
-          {% set s = get(cfg, "Sessions." ~ key, {}) or {} %}
-          {% set active = key in emitted_sessions %}
-          <tr class="{{ '' if active else 'inactive' }}">
-            <th scope="row">{{ s.get("Name", key) }}</th>
-            <td><input type="number" name="Sessions.{{ key }}.Length" value="{{ s.get('Length', 0) }}" {% if not active %}disabled{% endif %}></td>
-            <td><input type="number" name="Sessions.{{ key }}.Duration" value="{{ s.get('Duration', 0) }}" {% if not active %}disabled{% endif %}></td>
-            <td><input type="number" name="Sessions.{{ key }}.Hour" value="{{ s.get('Hour', 12) }}" min="0" max="23" {% if not active %}disabled{% endif %}></td>
-            <td><input type="number" name="Sessions.{{ key }}.Minute" value="{{ s.get('Minute', 0) }}" min="0" max="59" {% if not active %}disabled{% endif %}></td>
-            <td><input type="number" name="Sessions.{{ key }}.TimeMultiplier" value="{{ s.get('TimeMultiplier', 1) }}" min="0" {% if not active %}disabled{% endif %}></td>
-            <td><input type="number" name="Sessions.{{ key }}.MaxWaitToBox" value="{{ s.get('MaxWaitToBox', 10) }}" {% if not active %}disabled{% endif %}></td>
-            <td><input type="number" name="Sessions.{{ key }}.OvertimeWaitingNextSession" value="{{ s.get('OvertimeWaitingNextSession', 10) }}" {% if not active %}disabled{% endif %}></td>
-            <td><input type="checkbox" name="Sessions.{{ key }}.forceTimeDuration" {% if s.get('forceTimeDuration', True) %}checked{% endif %} {% if not active %}disabled{% endif %}></td>
-          </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-    <p class="hint">A race with <em>Timed</em> unchecked uses <em>Laps</em> instead
-      of <em>Length</em>.</p>
-  </div>
-  {% endif %}
+  {# Everything below the instance name depends on the game mode or the selected
+     track, so it lives in a fragment that HTMX re-renders in place. #}
+  {% include "edit_mode_fragment.html" %}
 
   <div class="card">
     <h2>Cars <span class="muted" id="car-count"></span></h2>
