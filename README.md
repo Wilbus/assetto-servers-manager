@@ -347,6 +347,17 @@ All three were verified against the literals in `AssettoCorsaEVOServer.exe`, and
 race-weekend server was booted end to end to confirm
 `BuildSeasonDefinitionRequest pasted`.
 
+Freeroam shares none of those session fields. It sends only `freeroam_time_of_day`,
+`freeroam_traffic_mode`, `freeroam_traffic_quantity`,
+`freeroam_enable_traffic_collisions` and `freeroam_spawn_park`; there is no
+`freeroam_duration`. `freeroam_spawn_park` is the spawn's *position* in
+`events_freeroam.json`, while the config stores its name, so the encoder needs
+`--game-dir` to translate. The names come from the protobuf descriptors in the server
+exe and the conversion from `ServerLauncher.dll`.
+
+`acevo_args.py` is copied into both images: after changing it, rerun `./build.sh`,
+`docker compose up -d`, and recreate any existing server containers.
+
 ## Security
 
 The manager mounts `/var/run/docker.sock`, which is **root-equivalent on the

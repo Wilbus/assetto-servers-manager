@@ -2124,6 +2124,27 @@
       "OvertimeWaitingNextSession": 10,
       "MinWaitingForPlayers": 10,
       "MaxWaitingForPlayers": 30
+    },
+    "FreeroamSession": {
+      "TimeMultiplier": 1,
+      "IsVisible": false,
+      "Name": "FreeRoam",
+      "Duration": 0,
+      "Length": 300,
+      "Hour": 16,
+      "Minute": 0,
+      "SelectedStartModeValue": "Standing_Grid",
+      "MaxWaitToBox": 10,
+      "OvertimeWaitingNextSession": 10,
+      "WindowTimeMandatoryPitstop": 600,
+      "MinWaitingForPlayers": 10,
+      "MaxWaitingForPlayers": 30,
+      "MandatoryPitStopRefuel": true,
+      "MandatoryPitStopTyreChange": true,
+      "SelectedTrafficModeValue": "FreeRoamTrafficMode_Standard",
+      "SelectedTrafficQuantityValue": "FreeRoamTrafficQuantity_Medium",
+      "EnableTrafficCollisions": true,
+      "SelectedSpawnValue": "Touristenfahrten"
     }
   }
 }

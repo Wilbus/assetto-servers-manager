@@ -209,6 +209,70 @@ mismatch["Event.SelectedTrackValue"] = adapter.track_value(cota)  # time-attack 
 r = client.post(f"/instances/{instance_id}/edit", data=mismatch)
 check("cross-mode track rejected", "not in this build" in r.text)
 
+# --- freeroam ---------------------------------------------------------------
+fr_events = adapter.events_for(game_dir, "GameModeType_FREEROAM")
+if not fr_events:
+    print("SKIP freeroam: this install has no events_freeroam.json")
+else:
+    S = "Sessions.FreeroamSession."
+
+    def free():
+        return store.load_config(instance)["Sessions"]["FreeroamSession"]
+
+    # As a config saved before the mode existed.
+    old = store.load_config(instance)
+    old["Sessions"].pop("FreeroamSession", None)
+    store.save_config(instance, old)
+
+    # Step one of the switch: the mode changes but the track is still COTA.
+    switch = dict(form, **{"Event.SelectedSessionTypeValue": "GameModeType_FREEROAM"})
+    r = client.post(f"/instances/{instance_id}/edit", data=switch)
+    check("freeroam rejects a practice track", "not in this build" in r.text)
+    check("freeroam options offered on the rejected page",
+          "Traffic quantity" in r.text and "Adenau" in r.text
+          and "Müllenbach" in r.text)
+    check("freeroam hides the sessions table", 'class="sessions"' not in r.text)
+    check("freeroam options prefilled despite the old config",
+          "Could not build" not in r.text and "valid traffic" not in r.text)
+
+    fr = dict(switch, **{
+        "freeroam_present": "1",
+        "Event.SelectedTrackValue": adapter.track_value(fr_events[0]),
+        S + "Hour": "9", S + "Minute": "30", S + "TimeMultiplier": "2",
+        S + "SelectedTrafficModeValue": "FreeRoamTrafficMode_Realistic",
+        S + "SelectedTrafficQuantityValue": "FreeRoamTrafficQuantity_High",
+        S + "EnableTrafficCollisions": "on",
+        S + "SelectedSpawnValue": "Adenau"})
+    r = client.post(f"/instances/{instance_id}/edit", data=fr)
+    check("freeroam saves", "Saved." in r.text and "Not saved" not in r.text,
+          r.text[-600:])
+    r = client.get(f"/instances/{instance_id}/preview")
+    check("preview resolves the spawn index", '"freeroam_spawn_park": 2' in r.text)
+    check("preview carries the freeroam options",
+          '"hour": 9' in r.text and "FreeRoamTrafficQuantity_High" in r.text
+          and '"freeroam_enable_traffic_collisions": true' in r.text)
+
+    r = client.post(f"/instances/{instance_id}/edit",
+                    data=dict(fr, **{S + "SelectedSpawnValue": "Atlantis"}))
+    check("unknown spawn rejected", "Atlantis" in r.text and "Not saved" in r.text)
+    r = client.post(f"/instances/{instance_id}/edit",
+                    data=dict(fr, **{S + "SelectedTrafficQuantityValue": "Lots"}))
+    check("unknown traffic quantity rejected", "valid traffic quantity" in r.text)
+
+    off = {k: v for k, v in fr.items() if k != S + "EnableTrafficCollisions"}
+    client.post(f"/instances/{instance_id}/edit", data=off)
+    check("traffic collisions can be turned off",
+          free()["EnableTrafficCollisions"] is False)
+    client.post(f"/instances/{instance_id}/edit", data=fr)
+
+    r = client.post(f"/instances/{instance_id}/edit", data=form)
+    check("back to practice saves", "Saved." in r.text)
+    check("practice keeps the freeroam options",
+          free()["EnableTrafficCollisions"] is True
+          and free()["SelectedSpawnValue"] == "Adenau" and not free()["IsVisible"],
+          free())
+    client.post(f"/instances/{instance_id}/edit", data=weekend)
+
 # --- port conflicts ---------------------------------------------------------
 r = client.post("/instances/new", data={"name": "Second", "game": "acevo",
                                         "steam_library": ""})

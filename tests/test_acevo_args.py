@@ -125,6 +125,52 @@ def test_lap_limited_race_uses_duration_type() -> None:
     assert cfg["race_duration_type"] == acevo_args.DURATION_TIME
 
 
+TRACK = "Eifel|Freeroam|Freeroam|0"
+
+
+def _freeroam(spawn: str = "Touristenfahrten") -> dict:
+    launcher = acevo_args.load_launcher(
+        ROOT / "manager/app/games/default_server_launcher.json")
+    launcher["Event"]["SelectedSessionTypeValue"] = "GameModeType_FREEROAM"
+    launcher["Event"]["SelectedTrackValue"] = TRACK
+    launcher["Sessions"]["FreeroamSession"]["SelectedSpawnValue"] = spawn
+    return launcher
+
+
+def _spawn_park(launcher: dict, game_dir=None) -> int:
+    season = acevo_args.build_season_definition(launcher, game_dir)
+    return season["game_config"]["freeroam_spawn_park"]
+
+
+def test_freeroam_emits_exactly_its_own_fields() -> None:
+    cfg = acevo_args.build_season_definition(_freeroam())["game_config"]
+    assert list(cfg) == [
+        "freeroam_time_of_day", "freeroam_traffic_mode",
+        "freeroam_traffic_quantity", "freeroam_enable_traffic_collisions",
+        "freeroam_spawn_park"], list(cfg)
+    assert cfg["freeroam_traffic_quantity"] == "FreeRoamTrafficQuantity_Medium"
+    assert cfg["freeroam_enable_traffic_collisions"] is True
+
+
+def test_freeroam_spawn_is_an_index() -> None:
+    import json
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        def event(track, spawns):
+            return {"track": track, "layout": "Freeroam",
+                    "event_name": "Freeroam", "track_length": 0,
+                    "spawns": [{"name": s} for s in spawns]}
+        (Path(tmp) / "events_freeroam.json").write_text(json.dumps({"events": [
+            event("Elsewhere", ["Müllenbach"]),
+            event("Eifel", ["Touristenfahrten", "Adenau", "Müllenbach"])]}))
+        assert _spawn_park(_freeroam("Touristenfahrten"), tmp) == 0
+        assert _spawn_park(_freeroam("Müllenbach"), tmp) == 2
+        assert _spawn_park(_freeroam("Atlantis"), tmp) == 0
+    # Missing file and missing directory both fall back rather than fail.
+    assert _spawn_park(_freeroam("Adenau"), "/nonexistent") == 0
+    assert _spawn_park(_freeroam("Adenau")) == 0
+
+
 if __name__ == "__main__":
     failures = 0
     for name, fn in sorted(globals().items()):

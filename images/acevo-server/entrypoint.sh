@@ -59,7 +59,7 @@ else
 fi
 
 log "generating launch arguments from $CONFIG"
-mapfile -t GAME_ARGS < <(python3 /opt/acevo/acevo_args.py -c "$CONFIG" --argv)
+mapfile -t GAME_ARGS < <(python3 /opt/acevo/acevo_args.py -c "$CONFIG" --game-dir "$GAME_DIR" --argv)
 [ "${#GAME_ARGS[@]}" -eq 4 ] || { log "ERROR: expected 4 launch args, got ${#GAME_ARGS[@]}"; exit 1; }
 
 # `docker stop` sends SIGTERM to this script, not to the Windows process. Tearing

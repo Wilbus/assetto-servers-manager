@@ -96,11 +96,28 @@
           <p class="hint">The track list follows the selected game mode. Save after
             changing the mode to load that mode's tracks.</p>
         </div>
+      {% elif section == "Freeroam" %}
+        <div class="field">
+          <label for="spawn">Spawn</label>
+          {% set spawn = get(cfg, "Sessions.FreeroamSession.SelectedSpawnValue") %}
+          <select id="spawn" name="Sessions.FreeroamSession.SelectedSpawnValue">
+            {% if not spawns %}
+              <option value="{{ spawn or '' }}">{{ spawn or 'no spawn list available' }}</option>
+            {% endif %}
+            {% for s in spawns %}
+              <option value="{{ s.name }}" {% if s.name == spawn %}selected{% endif %}>
+                {{ s.name }} ({{ s.max_pit_slot }} slots)</option>
+            {% endfor %}
+          </select>
+        </div>
+        {# An unticked checkbox submits nothing, so say the section was shown. #}
+        <input type="hidden" name="freeroam_present" value="1">
       {% endif %}
     </div>
   </div>
   {% endfor %}
 
+  {% if not freeroam %}
   <div class="card">
     <h2>Sessions</h2>
     <p class="hint">Only the sessions this game mode emits are sent to the server;
@@ -132,6 +149,7 @@
     <p class="hint">A race with <em>Timed</em> unchecked uses <em>Laps</em> instead
       of <em>Length</em>.</p>
   </div>
+  {% endif %}
 
   <div class="card">
     <h2>Cars <span class="muted" id="car-count"></span></h2>

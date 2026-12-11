@@ -54,6 +54,7 @@ SESSION_PREFIX = {
     "QualifyingSession": "qualify",
     "WarmupSession": "warmup",
     "RaceSession": "race",
+    "FreeroamSession": "freeroam",
 }
 
 # Only the race session carries a duration *type*; the other three are always
@@ -64,10 +65,11 @@ DURATION_LAPS = "GameModeSelectionDuration_LAPS"
 # Which sessions a given game type emits.
 #
 # The game type strings are not guesses: AssettoCorsaEVOServer.exe carries the
-# GameModeType_* enum as literals, and only PRACTICE and RACE_WEEKEND have a
-# matching shipped event list (events_practice.json / events_race_weekend.json).
-# The other members of that enum (HOTLAP, DRIFT, RALLY, ...) are single-player
-# modes with no dedicated-server event list, so the launcher never offers them.
+# GameModeType_* enum as literals, and only PRACTICE, RACE_WEEKEND and FREEROAM
+# have a matching shipped event list (events_practice.json, events_race_weekend.json,
+# events_freeroam.json). The other members of that enum (HOTLAP, DRIFT, RALLY, ...)
+# are single-player modes with no dedicated-server event list, so the launcher never
+# offers them.
 #
 # Only PRACTICE is confirmed byte-for-byte against a launcher-produced blob; see
 # --verify and tests/test_acevo_args.py. RACE_WEEKEND's session set is inferred
@@ -80,7 +82,10 @@ GAME_TYPE_SESSIONS = {
         "WarmupSession",
         "RaceSession",
     ],
+    "GameModeType_FREEROAM": ["FreeroamSession"],
 }
+
+FREEROAM_EVENTS_FILE = "events_freeroam.json"
 
 
 # --------------------------------------------------------------------------- #
@@ -130,8 +135,61 @@ def build_server_config(launcher: dict) -> dict:
     # and are intentionally dropped.
 
 
+def build_time_of_day(session: dict) -> dict:
+    return {
+        **SESSION_DATE,
+        "hour": session["Hour"],
+        "minute": session["Minute"],
+        "second": 0,
+        "time_multiplier": session["TimeMultiplier"],
+    }
+
+
+def spawn_index(launcher: dict, game_dir: str | Path | None) -> int:
+    """Position of the chosen freeroam spawn in the track's spawn list.
+
+    The launcher saves a spawn *name* but sends `Max(0, AvailableSpawns.IndexOf(...))`,
+    so the list has to come from the game files. Like the launcher, fall back to the
+    first spawn when the name cannot be resolved.
+    """
+    name = launcher["Sessions"]["FreeroamSession"].get("SelectedSpawnValue")
+    track = launcher["Event"]["SelectedTrackValue"].split("|")
+    if not name:
+        return 0
+    try:
+        if game_dir is None:
+            raise ValueError("no game directory given")
+        doc = json.loads((Path(game_dir) / FREEROAM_EVENTS_FILE)
+                         .read_text(encoding="utf-8-sig"))
+        for event in doc["events"]:
+            if [str(event[k]) for k in
+                    ("track", "layout", "event_name", "track_length")] == track:
+                return [s["name"] for s in event["spawns"]].index(name)
+        raise ValueError("track not in event list")
+    except (OSError, ValueError, KeyError) as exc:
+        print(f"warning: cannot resolve spawn {name!r} ({exc}), "
+              "using the first one", file=sys.stderr)
+        return 0
+
+
+def build_freeroam_config(session: dict, spawn: int) -> dict:
+    """Sessions.FreeroamSession -> game_config.
+
+    Freeroam shares only time_of_day with the other sessions: SimpleGameConfig
+    declares no freeroam_duration, _max_wait_to_box or _overtime_*, and emitting
+    them would be fatal.
+    """
+    return {
+        "freeroam_time_of_day": build_time_of_day(session),
+        "freeroam_traffic_mode": session["SelectedTrafficModeValue"],
+        "freeroam_traffic_quantity": session["SelectedTrafficQuantityValue"],
+        "freeroam_enable_traffic_collisions": session["EnableTrafficCollisions"],
+        "freeroam_spawn_park": spawn,
+    }
+
+
 def build_game_config(prefix: str, session: dict) -> dict:
-    """One Sessions.* block -> its prefixed keys in game_config."""
+    """One racing Sessions.* block -> its prefixed keys in game_config."""
     cfg = {}
 
     if prefix == "race":
@@ -143,20 +201,18 @@ def build_game_config(prefix: str, session: dict) -> dict:
     else:
         cfg[f"{prefix}_duration"] = session["Length"]
 
-    cfg[f"{prefix}_time_of_day"] = {
-        **SESSION_DATE,
-        "hour": session["Hour"],
-        "minute": session["Minute"],
-        "second": 0,
-        "time_multiplier": session["TimeMultiplier"],
-    }
+    cfg[f"{prefix}_time_of_day"] = build_time_of_day(session)
     cfg[f"{prefix}_overtime_waiting_next_session"] = session["OvertimeWaitingNextSession"]
     cfg[f"{prefix}_max_wait_to_box"] = session["MaxWaitToBox"]
     return cfg
 
 
-def build_season_definition(launcher: dict) -> dict:
-    """Event tab + Sessions tab -> the -seasondefinition document."""
+def build_season_definition(launcher: dict,
+                            game_dir: str | Path | None = None) -> dict:
+    """Event tab + Sessions tab -> the -seasondefinition document.
+
+    `game_dir` is the installed server, needed only to resolve a freeroam spawn.
+    """
     event = launcher["Event"]
     sessions = launcher["Sessions"]
     game_type = event["SelectedSessionTypeValue"]
@@ -180,7 +236,11 @@ def build_season_definition(launcher: dict) -> dict:
         if session is None:
             print(f"warning: no {key} in server_launcher.json, skipping", file=sys.stderr)
             continue
-        game_config.update(build_game_config(SESSION_PREFIX[key], session))
+        if key == "FreeroamSession":
+            game_config.update(build_freeroam_config(
+                session, spawn_index(launcher, game_dir)))
+        else:
+            game_config.update(build_game_config(SESSION_PREFIX[key], session))
 
     return {
         "game_type": game_type,
@@ -237,18 +297,20 @@ def load_launcher(path: str | Path) -> dict:
     return json.loads(Path(path).read_text(encoding="utf-8-sig"))
 
 
-def build_documents(launcher: dict) -> dict[str, dict]:
+def build_documents(launcher: dict,
+                    game_dir: str | Path | None = None) -> dict[str, dict]:
     """Both native-schema documents, keyed by their command-line flag name."""
     return {
         "serverconfig": build_server_config(launcher),
-        "seasondefinition": build_season_definition(launcher),
+        "seasondefinition": build_season_definition(launcher, game_dir),
     }
 
 
-def build_launch_args(launcher: dict, level: int = 9) -> list[str]:
+def build_launch_args(launcher: dict, level: int = 9,
+                      game_dir: str | Path | None = None) -> list[str]:
     """The argv tail for AssettoCorsaEVOServer.exe: [-serverconfig, blob, ...]."""
     args: list[str] = []
-    for name, doc in build_documents(launcher).items():
+    for name, doc in build_documents(launcher, game_dir).items():
         args += [f"-{name}", encode_blob(doc, level)]
     return args
 
@@ -291,6 +353,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("-c", "--config", type=Path, default=DEFAULT_LAUNCHER_JSON,
                     help="path to server_launcher.json (default: alongside this script)")
+    ap.add_argument("--game-dir", type=Path, metavar="DIR",
+                    help="installed dedicated server, to resolve freeroam spawns")
     ap.add_argument("--dump-json", type=Path, metavar="DIR",
                     help="also write the decoded serverconfig/seasondefinition JSON to DIR")
     ap.add_argument("--verify", type=Path, metavar="FILE",
@@ -303,7 +367,7 @@ def main() -> int:
 
     launcher = load_launcher(args.config)
 
-    docs = build_documents(launcher)
+    docs = build_documents(launcher, args.game_dir)
 
     if args.dump_json:
         args.dump_json.mkdir(parents=True, exist_ok=True)
@@ -315,7 +379,7 @@ def main() -> int:
     if args.verify:
         return verify(args.verify, docs)
 
-    argv = build_launch_args(launcher, args.level)
+    argv = build_launch_args(launcher, args.level, args.game_dir)
 
     if args.argv:
         # Blobs are base64, so they never contain a newline; one per line is safe.

@@ -197,6 +197,13 @@ def _render_edit(request: Request, instance: Instance, cfg: dict, *,
 
     events = catalog["events"].get(game_type, [])
     emitted = acevo_args.GAME_TYPE_SESSIONS.get(game_type, [])
+    freeroam = "FreeroamSession" in emitted
+
+    # Spawns belong to the selected track; right after a mode switch the saved
+    # track is still the old mode's, and the browser will preselect the first one.
+    track = cfg.get("Event", {}).get("SelectedTrackValue")
+    current = next((e for e in events if adapter.track_value(e) == track),
+                   events[0] if events else {})
 
     try:
         status = docker_ctl.status(instance)
@@ -209,7 +216,9 @@ def _render_edit(request: Request, instance: Instance, cfg: dict, *,
         instance=instance,
         cfg=cfg,
         fields=adapter.fields(),
-        sections=["Server", "Event"],
+        sections=["Server", "Event"] + (["Freeroam"] if freeroam else []),
+        freeroam=freeroam,
+        spawns=current.get("spawns", []),
         events=events,
         track_value=adapter.track_value,
         cars=catalog["cars"],
@@ -289,7 +298,7 @@ def preview(instance_id: str):
     instance = _instance(instance_id)
     cfg = store.load_config(instance)
     try:
-        docs = acevo_args.build_documents(cfg)
+        docs = acevo_args.build_documents(cfg, store.game_dir(instance))
     except Exception as exc:  # noqa: BLE001
         return f"Could not build launch arguments:\n{exc}"
     return "\n\n".join(

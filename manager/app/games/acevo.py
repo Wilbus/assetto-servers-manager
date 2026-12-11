@@ -21,6 +21,8 @@ from .base import Field, GameAdapter, PortSpec, register
 HERE = Path(__file__).resolve().parent
 SEED = HERE / "default_server_launcher.json"
 
+FREEROAM = "GameModeType_FREEROAM"
+
 # Enum values lifted from the literals in AssettoCorsaEVOServer.exe, not invented.
 SERVER_TYPES = [
     ("MultiplayerServerListSessionType_RANKED", "Ranked"),
@@ -31,11 +33,22 @@ TUNING_TYPES = [
     ("TuningAllowed", "Tuning allowed"),
     ("TuningDenied", "Tuning denied"),
 ]
-# Only these two game types have a shipped event list, so only these two are
+# Only these game types have a shipped event list, so only these are
 # offerable for a dedicated server. See GAME_TYPE_SESSIONS in acevo_args.
 GAME_TYPES = [
     ("GameModeType_PRACTICE", "Practice"),
     ("GameModeType_RACE_WEEKEND", "Race weekend"),
+    (FREEROAM, "Freeroam"),
+]
+TRAFFIC_MODES = [
+    ("FreeRoamTrafficMode_Standard", "Standard"),
+    ("FreeRoamTrafficMode_Realistic", "Realistic"),
+]
+TRAFFIC_QUANTITIES = [
+    ("FreeRoamTrafficQuantity_Off", "Off"),
+    ("FreeRoamTrafficQuantity_Low", "Low"),
+    ("FreeRoamTrafficQuantity_Medium", "Medium"),
+    ("FreeRoamTrafficQuantity_High", "High"),
 ]
 WEATHER_TYPES = [
     ("GameModeSelectionWeatherType_CLEAR", "Clear"),
@@ -61,8 +74,11 @@ INITIAL_GRIP = [
 EVENTS_FILE = {
     "GameModeType_PRACTICE": "events_practice.json",
     "GameModeType_RACE_WEEKEND": "events_race_weekend.json",
+    FREEROAM: acevo_args.FREEROAM_EVENTS_FILE,
 }
 
+# The racing sessions. FreeroamSession has nothing in common with these and is
+# edited through the "Freeroam" section of fields() instead.
 SESSION_KEYS = ["PracticeSession", "QualifyingSession", "WarmupSession", "RaceSession"]
 
 # server_launcher.json stores every car twice: snake_case (what acevo_args reads)
@@ -329,6 +345,21 @@ class AcEvoAdapter:
                   "Event", options=WEATHER_BEHAVIOURS),
             Field("Event.SelectedInitialGripValue", "Initial grip", "select", "Event",
                   options=INITIAL_GRIP),
+            Field("Sessions.FreeroamSession.Hour", "Start hour", "int", "Freeroam",
+                  minimum=0, maximum=23),
+            Field("Sessions.FreeroamSession.Minute", "Start minute", "int",
+                  "Freeroam", minimum=0, maximum=59),
+            Field("Sessions.FreeroamSession.TimeMultiplier", "Time multiplier",
+                  "int", "Freeroam", minimum=0),
+            Field("Sessions.FreeroamSession.SelectedTrafficQuantityValue",
+                  "Traffic quantity", "select", "Freeroam",
+                  options=TRAFFIC_QUANTITIES),
+            Field("Sessions.FreeroamSession.SelectedTrafficModeValue",
+                  "Traffic behaviour", "select", "Freeroam", options=TRAFFIC_MODES,
+                  help="Standard keeps spawn rates fixed. Realistic varies traffic "
+                       "with the time of day and day of the week."),
+            Field("Sessions.FreeroamSession.EnableTrafficCollisions",
+                  "Traffic collisions", "bool", "Freeroam"),
         ]
 
     def apply_form(self, cfg: dict, form: dict[str, list[str]]) -> dict:
@@ -336,11 +367,24 @@ class AcEvoAdapter:
             values = form.get(name)
             return values[0] if values else None
 
+        # The launcher had no FreeroamSession before the mode existed, so a config
+        # written back then has nothing to switch to until it is filled in.
+        sessions = cfg.setdefault("Sessions", {})
+        if "FreeroamSession" not in sessions:
+            sessions["FreeroamSession"] = \
+                self.default_config()["Sessions"]["FreeroamSession"]
+
+        # An unticked checkbox is indistinguishable from one that was never
+        # rendered, so a form saved in another mode must not touch these.
+        freeroam_shown = "freeroam_present" in form
+
         for field in self.fields():
+            if field.section == "Freeroam" and not freeroam_shown:
+                continue
             raw = first(field.path)
             if field.kind == "bool":
                 _set(cfg, field.path, raw is not None)
-            elif raw is None:
+            elif raw is None or (field.kind == "int" and raw == ""):
                 continue
             elif field.kind == "int":
                 _set(cfg, field.path, int(raw))
@@ -349,6 +393,9 @@ class AcEvoAdapter:
 
         if (track := first("Event.SelectedTrackValue")) is not None:
             _set(cfg, "Event.SelectedTrackValue", track)
+        spawn = "Sessions.FreeroamSession.SelectedSpawnValue"
+        if freeroam_shown and (value := first(spawn)) is not None:
+            _set(cfg, spawn, value)
 
         self._apply_sessions(cfg, form)
         self._apply_cars(cfg, form)
@@ -372,6 +419,7 @@ class AcEvoAdapter:
             # IsVisible is the launcher's own UI state; mirror what we emit so the
             # stock launcher opens the file showing the same session set.
             block["IsVisible"] = key in emitted
+        sessions["FreeroamSession"]["IsVisible"] = "FreeroamSession" in emitted
 
     def _apply_cars(self, cfg: dict, form: dict[str, list[str]]) -> None:
         selected = set(form.get("cars", []))
@@ -461,6 +509,14 @@ class AcEvoAdapter:
         if len(track.split("|")) != 4:
             errors.append("A track must be selected")
 
+        freeroam = cfg.get("Sessions", {}).get("FreeroamSession", {})
+        if game_type == FREEROAM:
+            for key, options, label in (
+                    ("SelectedTrafficModeValue", TRAFFIC_MODES, "behaviour"),
+                    ("SelectedTrafficQuantityValue", TRAFFIC_QUANTITIES, "quantity")):
+                if freeroam.get(key) not in dict(options):
+                    errors.append(f"Select a valid traffic {label}")
+
         if not any(c.get("is_selected") for c in event.get("Cars", [])):
             errors.append("At least one car must be selected")
 
@@ -482,8 +538,20 @@ class AcEvoAdapter:
                     f"{self.executable} not found in {game_dir} — install the game "
                     "into this library first")
             elif game_type in EVENTS_FILE and len(track.split("|")) == 4:
-                known = {self.track_value(e)
-                         for e in self.events_for(game_dir, game_type)}
+                events = {self.track_value(e): e
+                          for e in self.events_for(game_dir, game_type)}
+                known = set(events)
+                if game_type == FREEROAM:
+                    if not known:
+                        errors.append(
+                            "This game install has no freeroam event list — "
+                            "update the game on the Steam page first")
+                    spawns = [s["name"] for s in
+                              events.get(track, {}).get("spawns", [])]
+                    spawn = freeroam.get("SelectedSpawnValue")
+                    if spawns and spawn not in spawns:
+                        errors.append(f"Spawn {spawn!r} is not in this build's "
+                                      f"{EVENTS_FILE[game_type]}")
                 if known and track not in known:
                     errors.append(
                         f"Track {track.split('|')[0]!r} is not in this build's "
@@ -496,7 +564,7 @@ class AcEvoAdapter:
 
         # Surface encoder failures here rather than at container start.
         try:
-            acevo_args.build_documents(cfg)
+            acevo_args.build_documents(cfg, game_dir)
         except Exception as exc:  # noqa: BLE001 - any failure is a config problem
             errors.append(f"Could not build launch arguments: {exc}")
 
