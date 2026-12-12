@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "components/ui.html" import icon, spinner %}
+{% from "components/ui.html" import icon, spinner, field as render_field %}
 {% block title %}{{ instance.name }}{% endblock %}
 {% block content %}
 <div id="edit-page">
@@ -117,6 +117,15 @@
           </table>
         </div>
       {% endif %}
+    </section>
+
+    <section class="card" data-section="Debug">
+      <h2>Debug</h2>
+      <div class="form-grid">
+        {% for field in fields if field.section == "Debug" %}
+          {{ render_field(field, get(cfg, field.path)) }}
+        {% endfor %}
+      </div>
     </section>
 
     <div class="sticky-actions">

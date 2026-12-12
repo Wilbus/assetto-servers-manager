@@ -60,7 +60,7 @@ fi
 
 log "generating launch arguments from $CONFIG"
 mapfile -t GAME_ARGS < <(python3 /opt/acevo/acevo_args.py -c "$CONFIG" --game-dir "$GAME_DIR" --argv)
-[ "${#GAME_ARGS[@]}" -eq 4 ] || { log "ERROR: expected 4 launch args, got ${#GAME_ARGS[@]}"; exit 1; }
+[ "${#GAME_ARGS[@]}" -ge 4 ] || { log "ERROR: expected at least 4 launch args, got ${#GAME_ARGS[@]}"; exit 1; }
 
 # `docker stop` sends SIGTERM to this script, not to the Windows process. Tearing
 # down the wineserver is what actually stops the game; without this the container
@@ -75,8 +75,12 @@ shutdown () {
 }
 trap shutdown TERM INT
 
+# The image silences wine (-all); the instance's Debug settings can turn it up.
+WINEDEBUG="$(python3 /opt/acevo/acevo_args.py -c "$CONFIG" --wine-debug)"
+export WINEDEBUG
+
 cd "$GAME_DIR"
-log "starting $EXE"
+log "starting $EXE (WINEDEBUG=$WINEDEBUG; extra args: ${GAME_ARGS[*]:4})"
 wine "$GAME_DIR/$EXE" "${GAME_ARGS[@]}" 2>&1 &
 game_pid=$!
 

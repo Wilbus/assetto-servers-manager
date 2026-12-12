@@ -72,6 +72,13 @@ INITIAL_GRIP = [
     ("InitialGrip_OPTIMUM", "Optimum"),
 ]
 
+# Keys of acevo_args.WINE_DEBUG, which says what each one turns on.
+WINE_DEBUG_OPTIONS = [
+    ("off", "Off"),
+    ("errors", "Errors"),
+    ("exceptions", "Errors and exceptions (very noisy)"),
+]
+
 # Which events file backs which game type.
 EVENTS_FILE = {
     "GameModeType_PRACTICE": "events_practice.json",
@@ -364,6 +371,10 @@ class AcEvoAdapter:
                        "with the time of day and day of the week."),
             Field("Sessions.FreeroamSession.EnableTrafficCollisions",
                   "Traffic collisions", "bool", "Freeroam"),
+            Field("Debug.CrashDumps", "Crash dump for every exception", "bool",
+                  "Debug", help="For tracking down a crash. May cause lag."),
+            Field("Debug.WineDebug", "Wine debug output", "select", "Debug",
+                  options=WINE_DEBUG_OPTIONS, help="Written to the server's log."),
         ]
 
     def apply_form(self, cfg: dict, form: dict[str, list[str]]) -> dict:

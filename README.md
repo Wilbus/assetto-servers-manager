@@ -360,6 +360,27 @@ fetched from a CDN -- the GUI works on a LAN with no internet access.
 * Static URLs carry a content hash (`app.css?v=...`) and are cached for good;
   pages themselves are `no-store`.
 
+## Debugging a crash
+
+Each server's edit page has a **Debug** card. Both settings are off by default, and
+a change applies with Save, then Restart.
+
+| Setting | Effect |
+|---|---|
+| Crash dump for every exception | Passes `-veh_crashdumps` to the server. Dumps go to `Saved Games\ACE-Server\crashdumps` inside the container. |
+| Wine debug output | Sets `WINEDEBUG`. **Errors** is `err+all,fixme-all`; the last choice adds `+seh`, which traces every exception and is very noisy. |
+
+Extra output lands in the container log (the **Logs** page). The log and dumps
+survive a restart, but not the container: copy the dumps out before deleting or
+recreating a server.
+
+```bash
+docker cp "acevo-<id>:/home/wineuser/.wine/drive_c/users/wineuser/Saved Games/ACE-Server/crashdumps" .
+```
+
+Expect lag and large logs with everything on, so turn it off once the crash is
+caught.
+
 ## Tests
 
 Everything runs from a project-local virtualenv that the script creates and keeps

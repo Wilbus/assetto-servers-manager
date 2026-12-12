@@ -180,6 +180,21 @@ def test_saved_config_encodes(client, services, created, form) -> None:
     assert "-serverconfig" in r.text and "-seasondefinition" in r.text
 
 
+def test_debug_settings_save_and_switch_back_off(client, services, created, form) -> None:
+    url = f"/instances/{created.id}/edit"
+    client.post(url, data=dict(form, **{"Debug.CrashDumps": "on",
+                                        "Debug.WineDebug": "errors"}))
+    cfg = services.store.load_config(created)
+    assert cfg["Debug"] == {"CrashDumps": True, "WineDebug": "errors"}
+    assert acevo_args.build_launch_args(cfg)[4:] == ["-veh_crashdumps"]
+
+    # An unticked box is simply absent from the post.
+    client.post(url, data=dict(form, **{"Debug.WineDebug": "off"}))
+    cfg = services.store.load_config(created)
+    assert cfg["Debug"] == {"CrashDumps": False, "WineDebug": "off"}
+    assert len(acevo_args.build_launch_args(cfg)) == 4
+
+
 @pytest.mark.parametrize("overrides, message", [
     ({"Server.ServerName": "", "cars": []}, "Server name must not be empty"),
     ({"cars": []}, "At least one car must be selected"),

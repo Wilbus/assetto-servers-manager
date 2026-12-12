@@ -42,6 +42,31 @@ def test_argv_shape() -> None:
     assert not any("\n" in a for a in argv)
 
 
+def test_debug_is_off_unless_asked_for() -> None:
+    launcher = acevo_args.load_launcher(FIXTURES / "server_launcher_practice.json")
+    assert "-veh_crashdumps" not in acevo_args.build_launch_args(launcher)
+    assert acevo_args.wine_debug(launcher) == "-all"
+
+
+def test_debug_settings_reach_the_launch() -> None:
+    launcher = acevo_args.load_launcher(FIXTURES / "server_launcher_practice.json")
+    plain = acevo_args.build_launch_args(launcher)
+
+    launcher["Debug"] = {"CrashDumps": True, "WineDebug": "exceptions"}
+    assert acevo_args.build_launch_args(launcher) == [*plain, "-veh_crashdumps"]
+    assert "+seh" in acevo_args.wine_debug(launcher)
+
+
+def test_wine_debug_is_never_copied_from_the_file() -> None:
+    launcher = {"Debug": {"WineDebug": "+relay"}}
+    assert acevo_args.wine_debug(launcher) == "-all"
+
+
+def test_the_form_offers_exactly_the_known_wine_debug_choices() -> None:
+    from app.games.acevo import WINE_DEBUG_OPTIONS
+    assert [key for key, _ in WINE_DEBUG_OPTIONS] == list(acevo_args.WINE_DEBUG)
+
+
 def test_practice_emits_only_practice_session() -> None:
     launcher = acevo_args.load_launcher(FIXTURES / "server_launcher_practice.json")
     season = acevo_args.build_season_definition(launcher)

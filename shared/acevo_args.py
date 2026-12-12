@@ -306,12 +306,31 @@ def build_documents(launcher: dict,
     }
 
 
+# Crash diagnostics, set per server under "Debug" in server_launcher.json. The
+# manager adds that block; the stock launcher has none. WINEDEBUG is picked from
+# this table and never copied from the file, so typed text cannot reach the
+# server's environment.
+WINE_DEBUG = {
+    "off": "-all",
+    "errors": "err+all,fixme-all",
+    "exceptions": "+timestamp,err+all,fixme-all,+seh",
+}
+
+
+def wine_debug(launcher: dict) -> str:
+    """The WINEDEBUG value to start the server with."""
+    choice = launcher.get("Debug", {}).get("WineDebug")
+    return WINE_DEBUG.get(choice, WINE_DEBUG["off"])
+
+
 def build_launch_args(launcher: dict, level: int = 9,
                       game_dir: str | Path | None = None) -> list[str]:
     """The argv tail for AssettoCorsaEVOServer.exe: [-serverconfig, blob, ...]."""
     args: list[str] = []
     for name, doc in build_documents(launcher, game_dir).items():
         args += [f"-{name}", encode_blob(doc, level)]
+    if launcher.get("Debug", {}).get("CrashDumps"):
+        args.append("-veh_crashdumps")  # the server's own "dump every exception"
     return args
 
 
@@ -363,9 +382,15 @@ def main() -> int:
                     help="zlib compression level (default 9; keeps the command line short)")
     ap.add_argument("--argv", action="store_true",
                     help="print one argument per line, for `mapfile` in the container entrypoint")
+    ap.add_argument("--wine-debug", action="store_true",
+                    help="print the WINEDEBUG value the config asks for")
     args = ap.parse_args()
 
     launcher = load_launcher(args.config)
+
+    if args.wine_debug:
+        print(wine_debug(launcher))
+        return 0
 
     docs = build_documents(launcher, args.game_dir)
 

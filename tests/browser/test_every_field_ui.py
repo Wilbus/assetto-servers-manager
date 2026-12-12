@@ -56,6 +56,8 @@ COMMON = {
     "Event.SelectedWeatherTypeValue": (WEATHER + "OVERCAST", WEATHER + "RAIN"),
     "Event.SelectedWeatherBehaviorValue": (BEHAVIOUR + "DYNAMIC", BEHAVIOUR + "STATIC"),
     "Event.SelectedInitialGripValue": ("InitialGrip_FAST", "InitialGrip_OPTIMUM"),
+    "Debug.CrashDumps": (True, False),
+    "Debug.WineDebug": ("errors", "exceptions"),
 }
 
 
