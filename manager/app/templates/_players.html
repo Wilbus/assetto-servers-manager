@@ -36,6 +36,7 @@
         <thead>
           <tr>
             <th>Driver</th>
+            <th>Car</th>
             <th>Connected</th>
             {% if view.has_laps %}
               <th class="num">Laps</th><th class="num">Last</th><th class="num">Best</th>
@@ -50,6 +51,9 @@
                   <a href="{{ d.profile_url }}" target="_blank" rel="noopener noreferrer">{{ d.name }}</a>
                 {% else %}{{ d.name }}{% endif %}
               </td>
+              <td data-testid="car"
+                  {% if not d.car %}class="muted" title="Not reported by the server (yet)"{% endif %}>
+                {{ d.car or "—" }}</td>
               <td class="muted"
                   {% if d.joined %}title="Joined {{ d.joined.strftime('%Y-%m-%d %H:%M UTC') }}"{% endif %}>
                 {{ d.joined|connected_for }}</td>
@@ -67,6 +71,12 @@
         </tbody>
       </table>
     </div>
+  {% endif %}
+
+  {% if view.cars_advice %}
+    <div class="alert alert-info" data-testid="players-no-cars">{{ icon('info') }}
+      <p>{{ view.cars_advice }}
+        <a href="/instances/{{ instance.id }}/edit">Open settings</a></p></div>
   {% endif %}
 
   {% if view.count_mismatch %}

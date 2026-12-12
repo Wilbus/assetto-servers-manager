@@ -33,6 +33,7 @@ ENV WINEDEBUG=-all \
     CONFIG=/config/server_launcher.json
 
 COPY shared/acevo_args.py /opt/acevo/acevo_args.py
+COPY shared/acevo_log_filter.py /opt/acevo/acevo_log_filter.py
 COPY images/acevo-server/entrypoint.sh /opt/acevo/run.sh
 RUN chmod +x /opt/acevo/run.sh
 

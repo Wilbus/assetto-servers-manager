@@ -69,6 +69,7 @@ class PlayersView:
     supported: bool                # the game can list players from its log
     drivers: list[Driver] | None   # None: not running, or not read yet
     has_laps: bool                 # show the lap columns (not in freeroam)
+    cars_advice: str | None = None  # why cars are missing, if the log says so
 
     @property
     def fastest_ms(self) -> int | None:
@@ -157,12 +158,16 @@ class InstanceService:
         has_laps = bool(cfg) and instance.adapter.has_laps(cfg)
 
         drivers = self.roster.snapshot(instance) if row.running else None
+        # Judged from the running server's own log, not the saved config: a
+        # change to the config only applies from the next Restart.
+        cars_advice = (instance.adapter.cars_advice(cfg) if drivers is not None
+                       and self.roster.reports_cars(instance) is False else None)
         if drivers is not None and has_laps:
             # Fastest first, then drivers without a lap yet; a stable sort keeps
             # each group in join order.
             drivers = sorted(drivers, key=lambda d: (d.best_ms is None, d.best_ms or 0))
         return PlayersView(row=row, supported=True, drivers=drivers,
-                           has_laps=has_laps)
+                           has_laps=has_laps, cars_advice=cars_advice)
 
     def preflight(self, instance: Instance, cfg: dict) -> list[str]:
         """Every reason this config should not be saved or started.

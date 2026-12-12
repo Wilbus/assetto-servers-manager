@@ -80,8 +80,24 @@ WINEDEBUG="$(python3 /opt/acevo/acevo_args.py -c "$CONFIG" --wine-debug)"
 export WINEDEBUG
 
 cd "$GAME_DIR"
+# The manager's Players list reads this line for the run's log flags.
 log "starting $EXE (WINEDEBUG=$WINEDEBUG; extra args: ${GAME_ARGS[*]:4})"
-wine "$GAME_DIR/$EXE" "${GAME_ARGS[@]}" 2>&1 &
+if [ "$(python3 /opt/acevo/acevo_args.py -c "$CONFIG" --filters-messages)" = yes ]; then
+    # At Debug the messages channel's routine traffic is nearly all of a busy
+    # server's log, and grows faster than the number of drivers, so it is dropped
+    # here, before Docker stores it (see acevo_log_filter.py). The server writes
+    # into a named pipe rather than a `|`, so that $! is still the server.
+    log "dropping the messages channel's routine lines (Debug: Keep the full messages log)"
+    output=/tmp/acevo-server-output
+    rm -f "$output"
+    mkfifo "$output"
+    # Should the filter ever fail, cat passes the rest through: with nothing
+    # reading the pipe, the server's next write would kill it.
+    { python3 /opt/acevo/acevo_log_filter.py || cat; } < "$output" &
+    wine "$GAME_DIR/$EXE" "${GAME_ARGS[@]}" > "$output" 2>&1 &
+else
+    wine "$GAME_DIR/$EXE" "${GAME_ARGS[@]}" 2>&1 &
+fi
 game_pid=$!
 
 # `wait` on its own swallows signals until the child exits; loop so the trap runs.

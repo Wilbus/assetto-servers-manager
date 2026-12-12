@@ -1,0 +1,25 @@
+[2026-12-12 18:06:50.474] [server] [info] Start Server New AC EVO Server
+[2026-12-12 18:07:54.592] [network] [info] [ConnectionRequest] Connection with user 76561198000000001 was successful
+[2026-12-12 18:08:01.250] [server] [info] [C:3|G:0] [ServerVehicleSystem][a1a1a1a1a1a1a1a1-b1b1b1b1b1b1b1b1] Creating Car (Ava Racer	76561198000000001)
+[2026-12-12 18:08:01.250] [gameplay] [debug] searchForSlot a1a1a1a1a1a1a1a1-b1b1b1b1b1b1b1b1 p: 0
+[2026-12-12 18:08:01.250] [server] [info] assigning pit slot 0 competitor_id 76561198000000001a1a1a1a1a1a1a1a1-b1b1b1b1b1b1b1b1 car_number 55
+[2026-12-12 18:08:01.250] [server] [info] Car [a1a1a1a1a1a1a1a1-b1b1b1b1b1b1b1b1] #55 for driver Ava Racer [76561198000000001]
+[2026-12-12 18:08:01.481] [messages] [info] clientTcp: submitted command ServerWorldTime
+[2026-12-12 18:08:21.087] [messages] [info] clientTcp: submitted command PlatformNetPlayerUpdate
+[2026-12-12 18:08:21.088] [messages] [debug] clientTcp: submitted command payload {"added":[{"car_id":{"a":"11646767826930344353","b":"12804210592339571121"},"connection_id":3,"car_name":"Mazda MX-5 ND Cup","car_brand":"Mazda","car_number":55,"first_name":"Ava","last_name":"Racer","ai_id":0,"game_mode_data":{"@type":"type.googleapis.com/FreeRoamNetPlayerData"},"net_id_string":"76561198000000001"}],"updated":[],"removed":[]}
+[2026-12-12 18:12:20.294] [messages] [info] clientTcp: submitted command PlatformNetPlayerUpdate
+[2026-12-12 18:12:20.295] [messages] [debug] clientTcp: submitted command payload {"added":[],"updated":[{"car_id":{"a":"11646767826930344353","b":"12804210592339571121"},"connection_id":3,"car_name":"Mazda MX-5 ND Cup","car_brand":"Mazda","car_number":55,"first_name":"Ava","last_name":"Racer","ai_id":0,"game_mode_data":{"@type":"type.googleapis.com/FreeRoamNetPlayerData","activity_id":"1","lobby_id":"1"},"net_id_string":"76561198000000001"}],"removed":[]}
+[2026-12-12 18:12:26.750] [server] [info] [C:3|G:1] [ServerVehicleSystem][a1a1a1a1a1a1a1a1-b1b1b1b1b1b1b1b1] Destroying Car(55) By ID (Ava Racer	76561198000000001)
+[2026-12-12 18:12:26.750] [server] [info] Pit Spawn [0] Touristenfahrten has been unassigned.
+[2026-12-12 18:12:26.750] [server] [info] [C:3|G:1] [RemoteGameMode][a1a1a1a1a1a1a1a1-b1b1b1b1b1b1b1b1] disconnectCar
+[2026-12-12 18:12:26.750] [server] [info] Removing registered competitor 76561198000000001a1a1a1a1a1a1a1a1-b1b1b1b1b1b1b1b1 car_number 55
+[2026-12-12 18:12:26.750] [server] [info] [C:3|G:1] [ServerVehicleSystem][a2a2a2a2a2a2a2a2-b2b2b2b2b2b2b2b2] Creating Car (Ava Racer	76561198000000001)
+[2026-12-12 18:12:26.751] [server] [info] assigning pit slot 0 competitor_id 76561198000000001a2a2a2a2a2a2a2a2-b2b2b2b2b2b2b2b2 car_number 0
+[2026-12-12 18:12:26.751] [server] [info] Car [a2a2a2a2a2a2a2a2-b2b2b2b2b2b2b2b2] #0 for driver Ava Racer [76561198000000001]
+[2026-12-12 18:12:29.690] [messages] [info] clientTcp: submitted command PlatformNetPlayerUpdate
+[2026-12-12 18:12:29.690] [messages] [debug] clientTcp: submitted command payload {"added":[],"updated":[{"car_id":{"a":"11719107999768421026","b":"12876550765177647794"},"connection_id":3,"car_name":"BMW M2 Coupe","car_brand":"BMW","car_number":0,"first_name":"Ava","last_name":"Racer","ai_id":0,"game_mode_data":{"@type":"type.googleapis.com/FreeRoamNetPlayerData"},"net_id_string":"76561198000000001"}],"removed":[]}
+[2026-12-12 18:14:51.153] [server] [info] [C:3|G:0] [ServerVehicleSystem][a2a2a2a2a2a2a2a2-b2b2b2b2b2b2b2b2] Destroying Car(0) By ConnectionID (Ava Racer	76561198000000001)
+[2026-12-12 18:14:51.153] [server] [info] [C:3|G:0] [RemoteGameMode][a2a2a2a2a2a2a2a2-b2b2b2b2b2b2b2b2] disconnectCar
+[2026-12-12 18:14:51.153] [server] [info] Removing registered competitor 76561198000000001a2a2a2a2a2a2a2a2-b2b2b2b2b2b2b2b2 car_number 0
+[2026-12-12 18:14:51.154] [server] [info] Alive connections: 0
+[2026-12-12 18:14:51.672] [network] [info] Outbound msg to backend: type.googleapis.com/MultiplayerServerListRequestUpdateServer (Success: true)

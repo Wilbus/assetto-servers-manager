@@ -201,6 +201,7 @@ h1, h2, h3 { line-height: 1.25; letter-spacing: -0.01em; }
 
 .muted { color: var(--muted); }
 .hint { color: var(--muted); font-size: 0.84rem; margin: 0.3rem 0 0; }
+.hint-warn { color: var(--warn); font-weight: 600; }
 .small { font-size: 0.85rem; }
 
 .alert {

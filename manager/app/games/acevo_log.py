@@ -1,8 +1,9 @@
 """Who is on an AC EVO server, and their lap times, rebuilt from its console log.
 
 The server has no API for this: its HTTP port answers only a player count. Its
-log does name every driver who joins and leaves, and with the gameplay channel at
-Debug it reports each completed lap. The lines this reads (build 0.10.1):
+log does name every driver who joins and leaves, with the gameplay channel at Debug
+it reports each completed lap, and with the messages channel at Debug it names each
+driver's car. The lines this reads (build 0.10.1):
 
     [2026-12-12 07:48:04.132] [server] [info] Car [a1a1a1a1a1a1a1a1-b1b1b1b1b1b1b1b1] #0 for driver Ava Racer [76561198000000001]
     [...] [server] [info] [C:1|G:0] [ServerVehicleSystem][a1a1...-b1b1...] Destroying Car(0) By ConnectionID (<name><TAB><steam id>)
@@ -40,6 +41,24 @@ clean lap and 1 for one a cut invalidated (the server then leaves it out of
 best_personal_lap). At gameplay Info there are no such blocks, so laps cannot be
 judged and every lap counts.
 
+The car's model is in no plain line, only in the JSON payload of the player update
+the server sends its clients, 5 to 20 seconds after the join line (about 3 after a
+car change):
+
+    [...] [messages] [debug] clientTcp: submitted command payload {"added":[{"car_id":
+      {"a":"11646767826930344353","b":"12804210592339571121"},...,
+      "car_name":"Mazda MX-5 ND Cup",...,"net_id_string":"<steam id>"}],"updated":[],
+      "removed":[]}
+
+(one line). "updated" entries have the same shape. The car_id halves are the same
+as in the leaderboard, so a name belongs to one car: a driver who changes car has
+none until the new car's update arrives.
+
+Whether a run logs those payloads at all depends on the flags it was started with,
+which the container's entrypoint prints before the server's first line:
+
+    [entrypoint] starting AssettoCorsaEVOServer.exe (WINEDEBUG=-all; extra args: -log_debug=gameplay,messages)
+
 Players are keyed by Steam ID, not by car: a freeroam respawn gives the same
 driver a new car. Its old car goes with "Destroying Car(N) By ID (...)", which is
 not a leave; only "By ConnectionID" means the player disconnected.
@@ -47,15 +66,22 @@ not a leave; only "By ConnectionID" means the player disconnected.
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 
 from .base import Driver
 
+# The messages channel's levels that log the payload naming a driver's car.
+CAR_LOG_LEVELS = ("debug", "trace")
+
 # spdlog's prefix: [time] [channel] [level] message. The container runs in UTC.
 _HEADER = re.compile(
-    r"^\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?)\] \[(\w+)\] \[\w+\] (.*)$")
+    r"^\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?)\] \[(\w+)\] \[(\w+)\] (.*)$")
+# images/acevo-server/entrypoint.sh, just before it starts the server.
+_LAUNCH = re.compile(r"^\[entrypoint\] starting .*extra args: (.*)\)\s*$")
+_LOG_FLAG = re.compile(r"^-log_(\w+)=(\S+)$")
 _JOIN = re.compile(r"^Car \[([0-9a-fA-F-]+)\] #\d+ for driver (.+) \[(\d+)\]\s*$")
 _LEAVE = re.compile(r"Destroying Car\(\d+\) By ConnectionID \((.*)[\t ](\d+)\)\s*$")
 _LAP = re.compile(r"^New lap carId ([0-9a-fA-F-]+): (?:(\d+):)?(\d+):(\d+)\.(\d+)\s*$")
@@ -67,9 +93,30 @@ _LEADERBOARD = "[Leaderboard]:"
 _LAP_VERDICT = {2: True, 1: False}
 
 
-def _car_key(car_id: str) -> str:
-    """Car ids appear with and without the hyphen between their two halves."""
-    return car_id.replace("-", "").lower()
+CarKey = tuple[int, int] | str
+
+
+def _car_key(car_id: str) -> CarKey:
+    """A car id as its two 64-bit halves, as the leaderboard and the player update
+    give it. Log lines print the halves in hex, with or without a hyphen between
+    them; comparing numbers does not depend on how they are padded."""
+    halves = car_id.split("-")
+    if len(halves) == 1 and len(car_id) == 32:
+        halves = [car_id[:16], car_id[16:]]
+    if len(halves) == 2 and all(halves):
+        return int(halves[0], 16), int(halves[1], 16)
+    return car_id.lower()  # matches nothing else, but still names one car
+
+
+def _messages_level(args: str) -> str:
+    """The messages channel's level in the server's launch arguments."""
+    level = "default"
+    for arg in args.split():
+        if (flag := _LOG_FLAG.match(arg)) and "messages" in flag.group(2).split(","):
+            # log_flags names a channel once. Were it named twice, the last is
+            # assumed to win, as it does for a repeated flag.
+            level = flag.group(1)
+    return level
 
 
 def _lap_ms(hours: str | None, minutes: str, seconds: str, fraction: str) -> int:
@@ -111,11 +158,16 @@ class AcEvoRoster:
     """
 
     def __init__(self) -> None:
+        # Kept across _reset_run: the entrypoint prints the flags before the
+        # server logs "Start Server".
+        self._reports_cars: bool | None = None
         self._reset_run()
 
     def _reset_run(self) -> None:
         self._drivers: dict[str, Driver] = {}     # steam id -> connected driver
-        self._cars: dict[str, str] = {}           # car key -> steam id
+        self._cars: dict[CarKey, str] = {}        # car key -> steam id
+        self._current: dict[str, CarKey] = {}     # steam id -> car it is in
+        self._models: dict[str, tuple[CarKey, str]] = {}  # steam id -> car, name
         self._laps: dict[str, _Laps] = {}         # steam id -> this session's laps
         self._block: list[str] | None = None      # a leaderboard being collected
 
@@ -132,8 +184,10 @@ class AcEvoRoster:
             block, self._block = self._block, None
             self._judge(block)
         if header is None:
+            if launch := _LAUNCH.match(line):
+                self._reports_cars = _messages_level(launch.group(1)) in CAR_LOG_LEVELS
             return  # wine, entrypoint or other unprefixed output
-        stamp, channel, message = header.groups()
+        stamp, channel, level, message = header.groups()
 
         if channel == "server":
             if message.startswith("Start Server "):
@@ -144,7 +198,10 @@ class AcEvoRoster:
                 self._join(_car_key(join.group(1)), join.group(2).strip(),
                            join.group(3), _parse_time(stamp))
             elif leave := _LEAVE.search(message):
-                self._drivers.pop(leave.group(2), None)
+                steam_id = leave.group(2)
+                self._drivers.pop(steam_id, None)
+                self._current.pop(steam_id, None)
+                self._models.pop(steam_id, None)
         elif channel == "gameplay":
             if lap := _LAP.match(message):
                 steam_id = self._cars.get(_car_key(lap.group(1)))
@@ -157,6 +214,27 @@ class AcEvoRoster:
                     self._block = [rest]
             elif _SESSION.match(message):
                 self._laps.clear()
+        elif channel == "messages":
+            if self._reports_cars is None and level in CAR_LOG_LEVELS:
+                self._reports_cars = True  # the entrypoint's line rotated away
+            if '"net_id_string"' in message:
+                self._name_cars(message)
+
+    def _name_cars(self, message: str) -> None:
+        """Read the car names out of a player update's JSON payload."""
+        try:
+            update = json.loads(message[message.index("{"):])
+            players = [*update.get("added", []), *update.get("updated", [])]
+        except (ValueError, TypeError, AttributeError):
+            return  # cut short, or some other message
+        for player in players:
+            try:
+                steam_id, name = player["net_id_string"], player["car_name"]
+                key = (int(player["car_id"]["a"]), int(player["car_id"]["b"]))
+            except (KeyError, ValueError, TypeError):
+                continue
+            if isinstance(steam_id, str) and steam_id and isinstance(name, str) and name:
+                self._models[steam_id] = (key, name)
 
     def _judge(self, block: list[str]) -> None:
         """Apply a leaderboard's verdict on each car's last lap."""
@@ -166,13 +244,14 @@ class AcEvoRoster:
             verdict = _LAP_VERDICT.get(_int(entry.get("car_state.last_lap.flags")))
             if None in (a, b, ms, verdict):
                 continue
-            laps = self._laps.get(self._cars.get(f"{a:016x}{b:016x}"))
+            laps = self._laps.get(self._cars.get((a, b)))
             if laps is not None:
                 laps.judge(ms, verdict)
 
-    def _join(self, car: str, name: str, steam_id: str,
+    def _join(self, car: CarKey, name: str, steam_id: str,
               joined: datetime | None) -> None:
         self._cars[car] = steam_id
+        self._current[steam_id] = car
         current = self._drivers.get(steam_id)
         if current is not None:
             # A respawn: same connection, new car. They did not just join.
@@ -182,14 +261,23 @@ class AcEvoRoster:
                 player_id=steam_id, name=name, joined=joined,
                 profile_url=f"https://steamcommunity.com/profiles/{steam_id}")
 
+    def reports_cars(self) -> bool | None:
+        """Whether this run logs its drivers' cars: from the flags it was started
+        with, or failing those, from a messages line at Debug or Trace."""
+        return self._reports_cars
+
     def drivers(self) -> list[Driver]:
-        """Connected drivers with this session's lap stats, in join order.
+        """Connected drivers with their car and this session's lap stats, in join
+        order.
 
         Lap stats outlive a disconnect, so a driver who drops and rejoins in the
         same session keeps their best lap.
         """
         result = []
         for steam_id, driver in self._drivers.items():
+            car, name = self._models.get(steam_id, (None, None))
+            if car is not None and car == self._current.get(steam_id):
+                driver = replace(driver, car=name)
             laps = self._laps.get(steam_id)
             if laps is not None:
                 driver = replace(driver, laps=laps.count, last_ms=laps.last_ms,

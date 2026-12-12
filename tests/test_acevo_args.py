@@ -11,7 +11,12 @@ Run:  scripts/test.sh tests/test_acevo_args.py
 
 from __future__ import annotations
 
+import json
+import subprocess
+import sys
 from pathlib import Path
+
+import pytest
 
 import acevo_args
 
@@ -37,8 +42,8 @@ def test_argv_shape() -> None:
     launcher = acevo_args.load_launcher(FIXTURES / "server_launcher_practice.json")
     argv = acevo_args.build_launch_args(launcher)
     assert argv[0] == "-serverconfig" and argv[2] == "-seasondefinition"
-    # The two documents, then the default gameplay log level.
-    assert argv[4:] == ["-log_debug=gameplay"]
+    # The two documents, then the default log levels.
+    assert argv[4:] == ["-log_debug=gameplay,messages"]
     # The entrypoint splits on newlines, so a blob must never contain one.
     assert not any("\n" in a for a in argv)
 
@@ -49,11 +54,12 @@ def test_debug_is_off_unless_asked_for() -> None:
     assert acevo_args.wine_debug(launcher) == "-all"
 
 
-def test_gameplay_log_defaults_to_debug() -> None:
-    # Lap verdicts need it, and configs written before the setting existed have
-    # no value for it, so absent means Debug. Every other channel is untouched.
+def test_gameplay_and_messages_logs_default_to_debug() -> None:
+    # Lap verdicts and car names need them, and configs written before the settings
+    # existed have no value, so absent means Debug. Every other channel is untouched.
     launcher = acevo_args.load_launcher(FIXTURES / "server_launcher_practice.json")
-    assert acevo_args.build_launch_args(launcher)[4:] == ["-log_debug=gameplay"]
+    assert acevo_args.build_launch_args(launcher)[4:] == [
+        "-log_debug=gameplay,messages"]
 
 
 def test_debug_settings_reach_the_launch() -> None:
@@ -68,13 +74,16 @@ def test_debug_settings_reach_the_launch() -> None:
     # server keeps only the last of a repeated flag, so they cannot be split.
     assert acevo_args.build_launch_args(launcher) == [
         *documents, "-veh_crashdumps", "-log_trace=gameplay",
-        "-log_debug=server,network", "-log_warning=others", "-log_off=traffic"]
+        "-log_debug=server,network,messages", "-log_warning=others",
+        "-log_off=traffic"]
     assert "+seh" in acevo_args.wine_debug(launcher)
 
-    launcher["Debug"] = {"GameplayLog": "default"}
+    launcher["Debug"] = {"GameplayLog": "default", "MessagesLog": "default",
+                         "LogLevelsVersion": 2}
     assert acevo_args.build_launch_args(launcher) == documents
-    launcher["Debug"] = {"GameplayLog": "info"}
-    assert acevo_args.build_launch_args(launcher)[4:] == ["-log_info=gameplay"]
+    launcher["Debug"] = {"GameplayLog": "info", "MessagesLog": "warning"}
+    assert acevo_args.build_launch_args(launcher)[4:] == ["-log_info=gameplay",
+                                                          "-log_warning=messages"]
 
 
 def test_every_channel_and_level_has_its_flag() -> None:
@@ -94,7 +103,7 @@ def test_log_levels_are_never_copied_from_the_file() -> None:
     launcher = {"Debug": {"GameplayLog": "-log_trace=all -admin",
                           "ServerLog": "trace,network", "EvilLog": "trace",
                           "NetworkLog": ["debug"]}}
-    assert acevo_args.log_flags(launcher) == ["-log_debug=gameplay"]
+    assert acevo_args.log_flags(launcher) == ["-log_debug=gameplay,messages"]
 
 
 def test_the_form_offers_exactly_the_known_wine_debug_choices() -> None:
@@ -237,3 +246,66 @@ def test_freeroam_spawn_is_an_index() -> None:
     # Missing file and missing directory both fall back rather than fail.
     assert _spawn_park(_freeroam("Adenau"), "/nonexistent") == 0
     assert _spawn_park(_freeroam("Adenau")) == 0
+
+
+def test_a_debug_block_that_is_not_one_means_the_defaults() -> None:
+    for debug in (None, "on", ["debug"], 5):
+        launcher = {"Debug": debug}
+        assert acevo_args.log_flags(launcher) == ["-log_debug=gameplay,messages"]
+        assert acevo_args.wine_debug(launcher) == "-all"
+    launcher = acevo_args.load_launcher(FIXTURES / "server_launcher_practice.json")
+    launcher["Debug"] = None
+    assert acevo_args.build_launch_args(launcher)[4:] == [
+        "-log_debug=gameplay,messages"]
+
+
+def test_a_default_saved_before_messages_defaulted_to_debug_is_not_a_choice() -> None:
+    # Version 1 forms saved every channel, so messages "default" there only meant
+    # it was never changed. Gameplay's default did not change: its "default" was
+    # picked on purpose.
+    old = {"MessagesLog": "default", "GameplayLog": "default", "ServerLog": "default"}
+    assert acevo_args.log_flags({"Debug": old}) == ["-log_debug=messages"]
+    # Saved under version 2, "default" is what was picked.
+    assert acevo_args.log_flags({"Debug": {**old, "LogLevelsVersion": 2}}) == []
+    # Any other level was a choice under either version.
+    assert acevo_args.log_flags({"Debug": {"MessagesLog": "info"}}) == [
+        "-log_debug=gameplay", "-log_info=messages"]
+
+
+@pytest.mark.parametrize("debug, upgraded", [
+    ({"MessagesLog": "default", "ServerLog": "default", "WineDebug": "off"},
+     {"ServerLog": "default", "WineDebug": "off", "LogLevelsVersion": 2}),
+    ({"MessagesLog": "info"}, {"MessagesLog": "info", "LogLevelsVersion": 2}),
+    ({"MessagesLog": "default", "LogLevelsVersion": 2},
+     {"MessagesLog": "default", "LogLevelsVersion": 2}),
+    ({"MessagesLog": "default", "LogLevelsVersion": True},  # not a version
+     {"LogLevelsVersion": 2}),
+    (None, {"LogLevelsVersion": 2}),
+])
+def test_upgrading_saved_levels_keeps_what_runs(debug, upgraded) -> None:
+    launcher = {"Debug": debug}
+    before = acevo_args.log_flags(launcher)
+    acevo_args.upgrade_log_levels(launcher)
+    assert launcher["Debug"] == upgraded
+    assert acevo_args.log_flags(launcher) == before
+    acevo_args.upgrade_log_levels(launcher)  # and again: nothing more changes
+    assert launcher["Debug"] == upgraded
+
+
+def test_the_messages_log_is_filtered_unless_kept() -> None:
+    assert acevo_args.filters_messages({})
+    assert acevo_args.filters_messages({"Debug": None})
+    assert acevo_args.filters_messages({"Debug": {"KeepAllMessages": False}})
+    assert not acevo_args.filters_messages({"Debug": {"KeepAllMessages": True}})
+
+
+@pytest.mark.parametrize("keep, printed", [(False, "yes"), (True, "no")])
+def test_the_entrypoint_can_ask_whether_to_filter(tmp_path, keep, printed) -> None:
+    launcher = acevo_args.load_launcher(FIXTURES / "server_launcher_practice.json")
+    launcher["Debug"] = {"KeepAllMessages": keep}
+    config = tmp_path / "server_launcher.json"
+    config.write_text(json.dumps(launcher))
+    out = subprocess.run([sys.executable, acevo_args.__file__, "-c", str(config),
+                          "--filters-messages"], capture_output=True, text=True,
+                         check=True)
+    assert out.stdout == printed + "\n"

@@ -72,6 +72,12 @@ class _Watch:
         with self._lock:
             return self._roster.drivers()
 
+    def reports_cars(self) -> bool | None:
+        if not self.alive:
+            return None
+        with self._lock:
+            return self._roster.reports_cars()
+
     def close(self) -> None:
         self._follower.close()
         self._thread.join(timeout=2.0)
@@ -170,3 +176,10 @@ class RosterWatcher:
         with self._lock:
             watch = self._watches.get(instance.id)
         return None if watch is None else watch.drivers()
+
+    def reports_cars(self, instance: Instance) -> bool | None:
+        """Whether a server's current run logs its drivers' cars, or None when
+        that is not known (see snapshot, and Roster.reports_cars)."""
+        with self._lock:
+            watch = self._watches.get(instance.id)
+        return None if watch is None else watch.reports_cars()

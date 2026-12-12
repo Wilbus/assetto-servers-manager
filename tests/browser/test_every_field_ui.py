@@ -15,6 +15,7 @@ import pytest
 from playwright.sync_api import expect
 
 import acevo_args
+from app.games.acevo import LOG_FIELDS
 from app.util.dotpath import get_path
 
 MODE = "Event.SelectedSessionTypeValue"
@@ -63,8 +64,9 @@ COMMON = {
     "Event.SelectedInitialGripValue": ("InitialGrip_FAST", "InitialGrip_OPTIMUM"),
     "Debug.CrashDumps": (True, False),
     "Debug.WineDebug": ("errors", "exceptions"),
-    # One level per log channel. Unsaved, gameplay shows Debug and every other
-    # channel "default"; neighbouring channels get different levels each round.
+    "Debug.KeepAllMessages": (True, False),
+    # One level per log channel. Unsaved, gameplay and messages show Debug and every
+    # other channel "default"; neighbouring channels get different levels each round.
     **{f"Debug.{acevo_args.log_level_key(channel)}": (
         LEVELS[i % len(LEVELS)], LEVELS[(i + 3) % len(LEVELS)])
        for i, channel in enumerate(acevo_args.LOG_CHANNELS)},
@@ -153,6 +155,8 @@ def stored(services, instance, name: str):
         return services.store.get(instance.id).name
     if name == "log_max_mb":
         return services.store.get(instance.id).log_max_mb
+    if name in LOG_FIELDS:  # a level left at its default is not stored
+        return acevo_args.log_levels(cfg)[LOG_FIELDS[name]]
     if name.startswith(("car:", "ballast.", "restrictor.")):
         kind, car_id = name.split(":" if name.startswith("car:") else ".", 1)
         car = next(c for c in cfg["Event"]["Cars"] if c["name"] == car_id)

@@ -47,12 +47,15 @@ class Field:
     maximum: int | None = None
     hx: dict[str, str] | None = None  # extra attributes for reactive fields
     default: str | None = None        # shown when the config has no value yet
+    recommended: tuple[str, ...] = () # any other value of a select shows `warning`
+    warning: str = ""
 
 
 @dataclass(frozen=True)
 class Driver:
     """One connected player, as the Players list shows them. Lap fields are None
-    when the game mode has no laps or none has been completed yet."""
+    when the game mode has no laps or none has been completed yet, and `car` is
+    None until the log names it."""
 
     player_id: str              # stable per player (a Steam ID for AC EVO)
     name: str
@@ -62,6 +65,7 @@ class Driver:
     last_valid: bool | None = None  # False: the last lap was invalid (a cut)
     best_ms: int | None = None      # fastest lap not known to be invalid
     profile_url: str | None = None  # where the name links to, if anywhere
+    car: str | None = None          # display name of the car they are in
 
 
 class Roster(Protocol):
@@ -71,6 +75,10 @@ class Roster(Protocol):
     def feed(self, line: str) -> None: ...
 
     def drivers(self) -> list[Driver]: ...
+
+    def reports_cars(self) -> bool | None:
+        """Whether this run's log names each driver's car; None until it can
+        tell. A run that does not gets the adapter's cars_advice()."""
 
 
 @runtime_checkable
@@ -156,6 +164,11 @@ class GameAdapter(Protocol):
     def has_laps(self, cfg: dict) -> bool:
         """Whether the configured sessions have lap times worth showing. Asked
         only of games with new_roster()."""
+
+    def cars_advice(self, cfg: dict) -> str:
+        """What to do so the Players list can show cars, for a running server
+        whose log does not name them; `cfg` is its saved config, possibly {}.
+        Asked only of games with new_roster()."""
 
 
 _REGISTRY: dict[str, GameAdapter] = {}

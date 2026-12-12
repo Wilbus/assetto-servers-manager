@@ -18,7 +18,7 @@ import acevo_args
 from ..mods import iter_packages
 from ..util.dotpath import set_path
 from . import kspkg
-from .acevo_log import AcEvoRoster
+from .acevo_log import CAR_LOG_LEVELS, AcEvoRoster
 from .base import Field, GameAdapter, PortSpec, register
 
 HERE = Path(__file__).resolve().parent
@@ -88,10 +88,21 @@ LOG_CHANNEL_HELP = {
     "server": "Connections, joins and leaves.",
     "network": "The server's link to the game's online backend.",
     "traffic": "Freeroam AI traffic.",
-    "messages": "Game messages between clients and the server.",
+    "messages": "Game messages between clients and the server. Debug lets the "
+                "Players list show each driver's car.",
     **dict.fromkeys(("rendering", "audio", "input", "editor"),
                     "Client-side; silent on a dedicated server."),
 }
+
+# A channel's recommended levels, and what the edit page says about any other.
+LOG_CHANNEL_WARNINGS = {
+    "messages": (CAR_LOG_LEVELS, "Must be Debug (or Trace) for the Players list to "
+                                 "show each driver's car."),
+}
+
+# The edit form's log-level fields, by the channel each one sets.
+LOG_FIELDS = {f"Debug.{acevo_args.log_level_key(channel)}": channel
+              for channel in acevo_args.LOG_CHANNELS}
 
 # Which events file backs which game type.
 EVENTS_FILE = {
@@ -389,10 +400,17 @@ class AcEvoAdapter:
                   "Debug", help="For tracking down a crash. May cause lag."),
             Field("Debug.WineDebug", "Wine debug output", "select", "Debug",
                   options=WINE_DEBUG_OPTIONS, help="Written to the server's log."),
+            Field("Debug.KeepAllMessages", "Keep the full messages log", "bool",
+                  "Debug", help="Off, the log drops the messages channel's routine "
+                                "traffic (clock updates, car state) and keeps the "
+                                "player updates the Players list reads. On, a busy "
+                                "server can log gigabytes an hour."),
             *(Field(f"Debug.{acevo_args.log_level_key(channel)}", channel, "select",
                     "Logging", options=LOG_LEVEL_OPTIONS,
                     default=acevo_args.default_level(channel),
-                    help=LOG_CHANNEL_HELP.get(channel, ""))
+                    help=LOG_CHANNEL_HELP.get(channel, ""),
+                    **dict(zip(("recommended", "warning"),
+                               LOG_CHANNEL_WARNINGS.get(channel, ((), "")))))
               for channel in acevo_args.LOG_CHANNELS),
         ]
 
@@ -412,11 +430,18 @@ class AcEvoAdapter:
         # rendered, so a form saved in another mode must not touch these.
         freeroam_shown = "freeroam_present" in form
 
+        # Saved levels mean the same after this, and are stamped with the current
+        # defaults' version (see acevo_args.LOG_LEVELS_VERSION).
+        acevo_args.upgrade_log_levels(cfg)
+
         for field in self.fields():
             if field.section == "Freeroam" and not freeroam_shown:
                 continue
             raw = first(field.path)
-            if field.kind == "bool":
+            if (channel := LOG_FIELDS.get(field.path)) is not None:
+                if raw is not None:
+                    self._apply_log_level(cfg["Debug"], channel, raw)
+            elif field.kind == "bool":
                 set_path(cfg, field.path, raw is not None)
             elif raw is None or (field.kind == "int" and raw == ""):
                 continue
@@ -434,6 +459,16 @@ class AcEvoAdapter:
         self._apply_sessions(cfg, form)
         self._apply_cars(cfg, form)
         return cfg
+
+    @staticmethod
+    def _apply_log_level(debug: dict, channel: str, level: str) -> None:
+        """A channel left at its default stores nothing, so it follows the default
+        if a later version changes it."""
+        key = acevo_args.log_level_key(channel)
+        if level == acevo_args.default_level(channel):
+            debug.pop(key, None)
+        else:
+            debug[key] = level
 
     def _apply_sessions(self, cfg: dict, form: dict[str, list[str]]) -> None:
         sessions = cfg.setdefault("Sessions", {})
@@ -661,6 +696,14 @@ class AcEvoAdapter:
         Players list leaves its lap columns out."""
         return cfg.get("Event", {}).get("SelectedSessionTypeValue") != FREEROAM
 
+    def cars_advice(self, cfg: dict) -> str:
+        if acevo_args.log_levels(cfg)["messages"] in CAR_LOG_LEVELS:
+            return ("This server was started without the messages log level at "
+                    "Debug, so it does not report cars. Its saved settings have it: "
+                    "Restart to apply them.")
+        return ("Cars are only reported when the messages log level is Debug (or "
+                "Trace). Change it in this server's settings, then Restart.")
+
     # -- edit form -----------------------------------------------------------
 
     def edit_context(self, cfg: dict, catalog: dict) -> dict:
@@ -673,8 +716,13 @@ class AcEvoAdapter:
         track = cfg.get("Event", {}).get("SelectedTrackValue")
         current = next((e for e in events if self.track_value(e) == track),
                        events[0] if events else {})
+        levels = acevo_args.log_levels(cfg)
         return {
             "fields": self.fields(),
+            # The level each channel runs at, which is what its select shows: an
+            # unknown or outdated value in the file is not one the server uses.
+            "shown_values": {path: levels[channel]
+                             for path, channel in LOG_FIELDS.items()},
             "track_value": self.track_value,
             "session_keys": SESSION_KEYS,
             "sections": ["Server", "Event"] + (["Freeroam"] if freeroam else []),

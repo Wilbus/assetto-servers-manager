@@ -317,9 +317,15 @@ WINE_DEBUG = {
 }
 
 
+def debug_settings(launcher: dict) -> dict:
+    """The "Debug" block, or {} when it is missing or not a block at all."""
+    debug = launcher.get("Debug")
+    return debug if isinstance(debug, dict) else {}
+
+
 def wine_debug(launcher: dict) -> str:
     """The WINEDEBUG value to start the server with."""
-    choice = launcher.get("Debug", {}).get("WineDebug")
+    choice = debug_settings(launcher).get("WineDebug")
     return WINE_DEBUG.get(choice, WINE_DEBUG["off"])
 
 
@@ -338,9 +344,19 @@ LOG_CHANNELS = [
 # nothing, leaving the channel at the server's own level (Info).
 LOG_LEVELS = ["default", "trace", "debug", "info", "warning", "error", "critical",
               "off"]
-# Gameplay is at Debug unless set otherwise: lap verdicts are Debug lines, and the
-# manager's Players list needs them to mark invalid laps.
-LOG_DEFAULTS = {"gameplay": "debug"}
+# Gameplay and messages are at Debug unless set otherwise, for the manager's Players
+# list: lap verdicts are gameplay Debug lines, and a driver's car is named only in a
+# messages Debug payload.
+LOG_DEFAULTS = {"gameplay": "debug", "messages": "debug"}
+
+# Which LOG_DEFAULTS a config's levels were saved under, kept beside them in "Debug".
+# The edit form has always saved every channel's level, the default included, so
+# a stored "default" from before a channel's default changed was never a choice:
+# it reads as unset, and so picks up the new default. A config with no version
+# is version 1.
+LOG_LEVELS_VERSION_KEY = "LogLevelsVersion"
+LOG_LEVELS_VERSION = 2
+DEFAULT_CHANGED_IN = {"messages": 2}  # channel -> version its default last changed
 
 
 def log_level_key(channel: str) -> str:
@@ -353,15 +369,49 @@ def default_level(channel: str) -> str:
     return LOG_DEFAULTS.get(channel, "default")
 
 
+def _log_levels_version(debug: dict) -> int:
+    version = debug.get(LOG_LEVELS_VERSION_KEY)
+    return version if type(version) is int else 1
+
+
+def _is_stale_default(debug: dict, channel: str, version: int) -> bool:
+    """A "default" saved before this channel's default changed."""
+    return (debug.get(log_level_key(channel)) == "default"
+            and version < DEFAULT_CHANGED_IN.get(channel, 0))
+
+
 def log_levels(launcher: dict) -> dict[str, str]:
     """Every channel's level. Like WINEDEBUG, levels come from LOG_LEVELS and are
     never copied from the file's text: an unknown value means the default."""
-    debug = launcher.get("Debug", {})
+    debug = debug_settings(launcher)
+    version = _log_levels_version(debug)
     levels = {}
     for channel in LOG_CHANNELS:
         level = debug.get(log_level_key(channel))
-        levels[channel] = level if level in LOG_LEVELS else default_level(channel)
+        if level not in LOG_LEVELS or _is_stale_default(debug, channel, version):
+            level = default_level(channel)
+        levels[channel] = level
     return levels
+
+
+def upgrade_log_levels(launcher: dict) -> None:
+    """Restate the saved levels in this version's terms and stamp it, without
+    changing the level any channel runs at. The edit form calls it on every save."""
+    if not isinstance(launcher.get("Debug"), dict):
+        launcher["Debug"] = {}
+    debug = launcher["Debug"]
+    version = _log_levels_version(debug)
+    for channel in LOG_CHANNELS:
+        if _is_stale_default(debug, channel, version):
+            del debug[log_level_key(channel)]
+    debug[LOG_LEVELS_VERSION_KEY] = LOG_LEVELS_VERSION
+
+
+def filters_messages(launcher: dict) -> bool:
+    """Whether the entrypoint pipes the server through acevo_log_filter.py, which
+    drops the messages channel's routine traffic before Docker stores the log.
+    Debug.KeepAllMessages keeps all of it."""
+    return not debug_settings(launcher).get("KeepAllMessages")
 
 
 def log_flags(launcher: dict) -> list[str]:
@@ -380,7 +430,7 @@ def build_launch_args(launcher: dict, level: int = 9,
     args: list[str] = []
     for name, doc in build_documents(launcher, game_dir).items():
         args += [f"-{name}", encode_blob(doc, level)]
-    if launcher.get("Debug", {}).get("CrashDumps"):
+    if debug_settings(launcher).get("CrashDumps"):
         args.append("-veh_crashdumps")  # the server's own "dump every exception"
     args += log_flags(launcher)
     return args
@@ -436,12 +486,19 @@ def main() -> int:
                     help="print one argument per line, for `mapfile` in the container entrypoint")
     ap.add_argument("--wine-debug", action="store_true",
                     help="print the WINEDEBUG value the config asks for")
+    ap.add_argument("--filters-messages", action="store_true",
+                    help="print yes if the server's output goes through "
+                         "acevo_log_filter.py, no if it is logged in full")
     args = ap.parse_args()
 
     launcher = load_launcher(args.config)
 
     if args.wine_debug:
         print(wine_debug(launcher))
+        return 0
+
+    if args.filters_messages:
+        print("yes" if filters_messages(launcher) else "no")
         return 0
 
     docs = build_documents(launcher, args.game_dir)

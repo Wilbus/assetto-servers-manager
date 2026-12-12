@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import json
 import os
 import socket
 import time
@@ -139,6 +140,26 @@ def join_line(name: str, steam_id: str, car: str = CAR_A,
 
 def lap_line(car: str, lap_time: str, stamp: str = "2026-12-12 10:05:00.000") -> str:
     return f"[{stamp}] [gameplay] [info] New lap carId {car}: {lap_time}\r"
+
+
+def launch_line(extra_args: str = "-log_debug=gameplay,messages") -> str:
+    """The entrypoint's line naming the flags a run was started with."""
+    return ("[entrypoint] starting AssettoCorsaEVOServer.exe "
+            f"(WINEDEBUG=-all; extra args: {extra_args})")
+
+
+def car_line(*cars: tuple[str, str, str], key: str = "added",
+             stamp: str = "2026-12-12 10:00:05.000") -> str:
+    """The player update naming cars, as logged at messages Debug: one (car id,
+    steam id, car name) per player."""
+    players = []
+    for car, steam_id, name in cars:
+        a, b = (str(int(half, 16)) for half in car.split("-"))
+        players.append({"car_id": {"a": a, "b": b}, "car_name": name,
+                        "net_id_string": steam_id})
+    update = {"added": [], "updated": [], "removed": [], key: players}
+    return (f"[{stamp}] [messages] [debug] clientTcp: submitted command payload "
+            f"{json.dumps(update, separators=(',', ':'))}\r")
 
 
 def leaderboard_lines(*cars: tuple[str, int, int]) -> list[str]:

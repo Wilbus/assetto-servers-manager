@@ -30,7 +30,7 @@ LOOKUP_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 
 # How much console log Docker keeps per server, in MB. Without a cap a server's
 # log grows until the disk is full; Trace-level logging can get there fast.
-DEFAULT_LOG_MAX_MB = 250
+DEFAULT_LOG_MAX_MB = 1000
 LOG_MAX_MB_RANGE = (10, 100_000)
 
 

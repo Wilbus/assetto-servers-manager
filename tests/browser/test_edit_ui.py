@@ -220,3 +220,27 @@ def test_start_and_restart_wait_for_a_save(signed_in, new_instance, docker) -> N
     page.get_by_test_id("save").click()
     signed_in.toast("Saved.")
     expect(restart).to_be_enabled()
+
+
+def test_leaving_messages_below_debug_warns_at_once(signed_in, new_instance,
+                                                    services) -> None:
+    instance = new_instance()
+    url = f"/instances/{instance.id}/edit"
+    page = signed_in.goto(url)
+    select = page.locator('[id="Debug.MessagesLog"]')
+    warning = page.get_by_test_id("warning-Debug.MessagesLog")
+    expect(select).to_have_value("debug")
+    expect(warning).to_be_hidden()
+
+    select.select_option("info")
+    expect(warning).to_contain_text("Must be Debug")
+    select.select_option("trace")
+    expect(warning).to_be_hidden()
+
+    # Only a warning: the level saves, and the saved page still says so.
+    select.select_option("default")
+    page.get_by_test_id("save").click()
+    expect(page.get_by_test_id("dirty")).to_be_hidden()
+    assert services.store.load_config(instance)["Debug"]["MessagesLog"] == "default"
+    page = signed_in.goto(url)
+    expect(warning).to_be_visible()

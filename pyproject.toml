@@ -32,7 +32,7 @@ ignore = [
 
 [tool.ruff.lint.isort]
 # Everything on pytest's pythonpath is ours.
-known-first-party = ["app", "acevo_args", "helpers", "fakes", "conftest",
+known-first-party = ["app", "acevo_args", "acevo_log_filter", "helpers", "fakes", "conftest",
                      "test_mods_routes"]
 
 [tool.ruff.lint.per-file-ignores]

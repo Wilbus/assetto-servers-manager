@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import html
+
 import pytest
 
 from helpers import (
@@ -9,13 +11,22 @@ from helpers import (
     CAR_A,
     CAR_C,
     SAM,
+    car_line,
     join_line,
     lap_line,
+    launch_line,
     leaderboard_lines,
     wait_for,
 )
 
 HX = {"HX-Request": "true"}
+
+
+def set_messages_level(services, instance, level: str) -> None:
+    cfg = services.store.load_config(instance)
+    # Stamped as the edit form saves it, so "default" is a choice (see acevo_args).
+    cfg["Debug"] = {"MessagesLog": level, "LogLevelsVersion": 2}
+    services.store.save_config(instance, cfg)
 
 
 def set_mode(services, instance, mode: str) -> None:
@@ -34,9 +45,10 @@ def follow(services, instance) -> None:
 def server(services, docker, game_server, new_instance):
     instance = new_instance("COTA", http_port=game_server.port)
     docker.logs[instance.id] = [
+        launch_line(),
         join_line("Ava Racer", AVA, CAR_A), join_line("Sam Drift", SAM, CAR_C),
         lap_line(CAR_A, "1:58.250"), lap_line(CAR_C, "1:57.900"),
-        lap_line(CAR_A, "1:59.000"),
+        lap_line(CAR_A, "1:59.000"), car_line((CAR_A, AVA, "BMW M2 <Coupe>")),
     ]
     game_server.clients = 2
     docker.set_state(instance, "running")
@@ -65,6 +77,70 @@ def test_freeroam_has_no_lap_columns(client, services, server) -> None:
     assert "Ava Racer" in html and "Sam Drift" in html
     assert "Best" not in html and "Laps" not in html
     assert html.index("Ava Racer") < html.index("Sam Drift")  # join order
+
+
+def cars_shown(html: str) -> list[str]:
+    return [cell.split(">", 1)[1].split("</td>", 1)[0].strip()
+            for cell in html.split('data-testid="car"')[1:]]
+
+
+@pytest.mark.parametrize("mode", ["GameModeType_PRACTICE", "GameModeType_FREEROAM"])
+def test_each_driver_is_listed_with_their_car(client, services, server, mode) -> None:
+    set_mode(services, server, mode)
+    follow(services, server)
+    html = client.get(f"/instances/{server.id}/players", headers=HX).text
+    assert "<th>Car</th>" in html
+    assert sorted(cars_shown(html)) == ["BMW M2 &lt;Coupe&gt;", "—"]
+    assert "players-no-cars" not in html  # messages defaults to Debug
+
+
+def advice(page: str) -> str | None:
+    if 'data-testid="players-no-cars"' not in page:
+        return None
+    return " ".join(html.unescape(page.split('data-testid="players-no-cars"', 1)[1]
+                                 .split("</div>", 1)[0]).split())
+
+
+@pytest.mark.parametrize("flags, saved, says", [
+    # The running server's flags decide; the saved level only changes the advice.
+    ("-log_debug=gameplay,messages", "info", None),
+    ("-log_trace=messages -log_debug=gameplay", "info", None),
+    ("-log_debug=gameplay", "debug", "Restart to apply them"),
+    ("", "debug", "Restart to apply them"),
+    ("-log_debug=gameplay", "info", "Change it in this server's settings"),
+    ("-log_debug=messages -log_info=messages", "default",  # the last flag wins
+     "Change it in this server's settings"),
+])
+def test_a_run_that_hides_cars_is_pointed_out(client, services, docker, server,
+                                              flags, saved, says) -> None:
+    docker.logs[server.id][0] = launch_line(flags)
+    set_messages_level(services, server, saved)
+    follow(services, server)
+    html = client.get(f"/instances/{server.id}/players", headers=HX).text
+    if says is None:
+        assert advice(html) is None
+    else:
+        assert says in advice(html) and f"/instances/{server.id}/edit" in advice(html)
+
+
+def test_no_advice_until_the_run_says(client, services, docker, server) -> None:
+    del docker.logs[server.id][0]  # the entrypoint's line rotated away
+    set_messages_level(services, server, "info")
+    follow(services, server)
+    html = client.get(f"/instances/{server.id}/players", headers=HX).text
+    assert advice(html) is None
+
+
+def test_a_broken_debug_block_still_lists_players(client, services, docker,
+                                                  server) -> None:
+    docker.logs[server.id][0] = launch_line("")
+    cfg = services.store.load_config(server)
+    cfg["Debug"] = None
+    services.store.save_config(server, cfg)
+    follow(services, server)
+    r = client.get(f"/instances/{server.id}/players", headers=HX)
+    assert r.status_code == 200 and "Ava Racer" in r.text
+    assert "Restart to apply them" in advice(r.text)
 
 
 def test_a_count_mismatch_is_pointed_out(client, services, server, game_server) -> None:

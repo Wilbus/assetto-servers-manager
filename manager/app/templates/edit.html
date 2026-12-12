@@ -69,7 +69,9 @@
                  min="{{ log_max_mb_range[0] }}" max="{{ log_max_mb_range[1] }}"
                  value="{{ instance_form.get('log_max_mb', instance.log_max_mb) }}">
           <p class="hint">Docker keeps at most this much console log for this server
-            and deletes the oldest lines first. Trace logging needs more. Changing it
+            and deletes the oldest lines first. With the default settings, three drivers logged
+            about 0.4 MB an hour. Keeping the full messages log needs far more (about
+            22 MB an hour for three drivers), and so does Trace. Changing it
             recreates the container on the next Restart, which clears its current
             log.</p>
         </div>
@@ -148,9 +150,11 @@
           "Server default" leaves it as the server ships it. Trace can write gigabytes
           and may cause lag: raise the log size limit first. Takes effect on the next
           Restart.</p>
+        {% set shown = shown_values|default({}) %}
         <div class="form-grid">
           {% for field in log_fields %}
-            {{ render_field(field, get(cfg, field.path)) }}
+            {{ render_field(field, shown[field.path] if field.path in shown
+                                   else get(cfg, field.path)) }}
           {% endfor %}
         </div>
       </section>

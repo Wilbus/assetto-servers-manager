@@ -66,6 +66,7 @@ than in a spawned container. The GUI shows a code box when the prompt appears.
 | Path | What |
 |---|---|
 | `shared/acevo_args.py` | `server_launcher.json` → the two launch blobs. Copied into both images. |
+| `shared/acevo_log_filter.py` | Drops the messages channel's routine lines between the server and its Docker log. Copied into the server image. |
 | `images/acevo-server/` | The per-server image: Wine + the launch wrapper. No steamcmd. |
 | `manager/app/main.py` | `create_app()`: wires settings and services into the app. |
 | `manager/app/routes/` | HTTP routes, one module per page. Thin by design. |
@@ -142,11 +143,25 @@ Log levels are command-line flags beside the blobs, not part of them:
 `-log_debug=server,network -log_off=traffic`. Repeating a flag does not add channels
 (the last one wins), so `log_flags` groups channels by level. `LOG_CHANNELS` holds
 the 18 logger names the exe accepts (tested on 0.10.1), and a level is only ever
-taken from `LOG_LEVELS`, never copied from the file. Gameplay defaults to Debug,
-because lap verdicts are Debug lines (see [Players list](#players-list)).
+taken from `LOG_LEVELS`, never copied from the file. Gameplay and messages default to
+Debug, because lap verdicts and car names are Debug lines (see
+[Players list](#players-list)).
 
-`acevo_args.py` is copied into both images: after changing it, rerun `./build.sh`
-and `docker compose up -d`. Existing servers pick it up on their next Restart: a
+Changing a default must reach servers that never chose a level, which takes two
+rules. The edit form stores nothing for a channel left at its default, so that
+channel follows the default. Before that rule the form stored every channel, so a
+stored `"default"` from then is ambiguous: `Debug.LogLevelsVersion` records which
+defaults a config was saved under (none means 1), and `DEFAULT_CHANGED_IN` says
+which version changed each channel's default. A stored `"default"` older than its
+channel's change reads as unset. `upgrade_log_levels` rewrites a config in those
+terms on every save without changing what runs. To change a default again, bump
+`LOG_LEVELS_VERSION` and add the channel to `DEFAULT_CHANGED_IN`.
+
+The edit page shows each channel at the level it runs at (`log_levels`), not the
+raw value in the file, so an unknown value shows as the default it falls back to.
+
+`acevo_args.py` is copied into both images, and `acevo_log_filter.py` into the server
+image: after changing either, rerun `./build.sh` and `docker compose up -d`. Existing servers pick it up on their next Restart: a
 rebuilt server image is one of `_stale`'s reasons, so each container is recreated,
 and its log cleared.
 
@@ -324,7 +339,7 @@ on the Docker host, which `docker-compose.yml` maps to `host.docker.internal`.
 
 ## Players list
 
-The HTTP port only counts players, so their names and lap times come from the
+The HTTP port only counts players, so their names, cars and lap times come from the
 server's console log. `games/acevo_log.py` (`AcEvoRoster`) rebuilds the list from it,
 behind the game-agnostic `Roster` protocol in `games/base.py`.
 
@@ -352,8 +367,40 @@ Two details worth keeping:
 
 ### The log size limit
 
-Each server's cap is `log_max_mb` in its `instance.json` (default 250). The container
-gets json-file `max-file: 5` and `max-size: ceil(mb / 5)m`: Docker deletes the oldest
+Each server's cap is `log_max_mb` in its `instance.json` (default 1000). Unfiltered,
+nearly all of a busy log at the default levels would be the messages channel. `ServerWorldTime` (an info
+line and its debug payload) is logged four times a second per connected client:
+about 5 MB an hour each, and exactly linear (8.0 clock lines a second with one
+driver, 23.6 with three). Car state updates relayed between clients grow with the
+number of pairs: 0.1 MB an hour of them with one driver, 2.9 with three. In total one
+driver wrote 5.7 MB an hour and three wrote 22.5, measured in freeroam after their
+join bursts (a join or car change logs several 8 KB payloads). An empty server writes
+about 5 MB a day, plus about 140 KB per start. These are Docker's json-file sizes,
+about 1.8 times the text, because each line is wrapped in JSON and the payloads'
+quotes are escaped. A run's whole log is replayed through the parser on every manager
+restart; the parser reads about 88 MB of text a second, so a full log takes it about
+6 s.
+
+So the entrypoint pipes the server through `shared/acevo_log_filter.py` before Docker
+stores anything, unless `Debug.KeepAllMessages` is set (`acevo_args.filters_messages`,
+asked with `--filters-messages`). It drops the messages channel's trace, debug and
+info lines except player updates that are news: a car it has not let through for
+that driver since they joined. That removes the copies sent to each client, and the
+list of everyone already on that a newcomer is sent, which at 500 players (freeroam
+allows that many) would be a line of about 250 KB per join. To match the Players
+list it forgets a driver on their leave line and everyone on `Start Server`, matching
+both loosely, since forgetting too often only keeps more. `tests/test_log_filter.py`
+checks that the Players list reads the same from a filtered log as from a full one,
+line by line; on the recorded three-driver log the filter took 21.1 MB an hour down
+to 0.4 with no difference in the list.
+
+The server writes into a named pipe, not a `|`, so `$!` stays the server's pid for
+the shutdown trap. Should the filter die, `cat` takes over the pipe: a pipe with no
+reader would kill the server on its next write. Verified in a real container:
+filtering, a stop (0.3 s), a start with everything kept, a restart over the old
+pipe, and the server exiting by itself.
+
+The container gets json-file `max-file: 5` and `max-size: ceil(mb / 5)m`: Docker deletes the oldest
 whole file, so five files lose a fifth of the log at a time. It is fixed at create
 time, and `_stale` compares only the options the manager sets, because the daemon can
 add its own `log-opts` defaults (`daemon.json`) to a container's config.
@@ -369,6 +416,8 @@ add its own `log-opts` defaults (`daemon.json`) to a container's config.
 | `loading season ...`, `TimeAttackRemote Practice created` | gameplay | A new session: lap times reset. Also logged after `Restart Season`, which the server does when its last driver leaves. |
 | `New lap carId <car id>: MM:SS.mmm` | gameplay, Info | A completed lap, cut laps included. An out-lap from the pits logs `Couldn't create lap from opensplits` instead. |
 | `[Leaderboard]: lines { ... }` | gameplay, Debug | The verdict on each car's last lap. |
+| `clientTcp: submitted command payload {"added":[...],"updated":[...],...}` | messages, Debug | A player update: `car_name`, `car_id` and `net_id_string` (the Steam ID) per player. |
+| `[entrypoint] starting <exe> (WINEDEBUG=...; extra args: <flags>)` | none | The log flags this run was started with. Printed before `Start Server`. |
 
 Drivers are keyed by Steam ID, not by car, because a respawn gives the same driver a
 new car id. Lap stats outlive a disconnect, so a driver who rejoins in the same
@@ -376,23 +425,36 @@ session keeps their best lap.
 
 The leaderboard block is protobuf text format over several lines, and only the first
 has the log prefix; it ends with a blank line. Its `car_id {a, b}` is the car id as
-two decimal 64-bit halves, which joined as hex give the id the other lines print.
-`car_state.last_lap.flags` is 2 for a clean lap and 1 for a cut one, which the server
-also leaves out of `best_personal_lap`. Every block repeats the verdict, so only the
-first one after a lap counts. At gameplay Info there are no blocks: laps stay
-unjudged and all of them count toward Best, which is why gameplay defaults to Debug.
+two decimal 64-bit halves, which joined as hex give the id the other lines print; the
+parser keys cars by the two halves as numbers, so how the hex is padded does not
+matter. `car_state.last_lap.flags` is 2 for a clean lap and 1 for a cut one, which
+the server also leaves out of `best_personal_lap`. Every block repeats the verdict,
+so only the first one after a lap counts. At gameplay Info there are no blocks: laps
+stay unjudged and all of them count toward Best, which is why gameplay defaults to
+Debug.
 
 `tests/fixtures/logs/` holds real captures with names, Steam IDs and car ids
 replaced. Keep any new capture anonymized the same way.
 
-### What it cannot say
+### Which car a driver is in
 
-Which car a driver is in. Build 0.10.1 no longer writes the `connected (true) on car`
-line, and the car id in the join line is a random GUID: all 14 seen carry the UUID
-version 4 and variant bits. It is stable for one player's car, even across servers,
-but it is not derived from the model. No channel named the model at Debug or Trace
-for a lone driver joining; whether `messages` at Debug does once a second player is
-connected is untested.
+No plain line names the model: the join line's car id is a random GUID. Only the
+messages channel at Debug does, in the player update (`PlatformNetPlayerUpdate`) the
+server sends its clients 5 to 20 seconds after a join, or about 3 after a car change.
+Seen on 0.10.1 in freeroam and practice with one driver connected; a race weekend is
+untested. `GameCarCreatedEvent`, logged just before it, also carries the mechanical
+preset id, in a payload of about 8 KB; the list does not use it.
+
+Each driver's name is kept with the car id it names, and shown only while that is
+still their car: a driver who changes car shows none until the new car's update
+arrives, never the old one. It goes when they leave.
+
+Whether to tell the user why cars are missing is decided from the running server's
+log, not its saved config, which only applies from the next Restart: the
+entrypoint's `extra args` line gives the run's flags (`Roster.reports_cars`). If that
+line has rotated away, a messages line at Debug or Trace still shows cars are on;
+with neither, the list gives no advice. The advice itself comes from the adapter
+(`cars_advice`), so the template stays game-neutral.
 
 ## Tests
 

@@ -159,6 +159,29 @@ manager cannot reach the host. Servers use host networking, so the manager looks
 them at `host.docker.internal` (the Docker host); set `GAME_HOST` in `.env` to
 override it.
 
+The card's **Players** button lists who is connected, the car each one is in and, in
+sessions with lap times, their laps. All of it is read from the server's log, and
+cars need the **messages** log level at **Debug** (or Trace), which is the default.
+Servers whose messages level was never changed move to Debug on their next Restart.
+Any other level is allowed, but the edit page warns about it, and the Players list
+says so when the running server was started without it. A change applies with Save,
+then Restart. A car appears 5 to 20 seconds after its driver joins, and about 3
+seconds after a car change.
+
+At Debug the messages channel would fill the log fast, so each server drops its
+routine traffic (clock updates, car state passed between drivers) before it reaches
+the log, keeping only the player updates the Players list reads and anything at
+warning or above. That brings three drivers from about 21 MB an hour to 0.4. An
+empty server writes about 5 MB a day. Each server keeps up to **Log size limit
+(MB)** of log, 1000 by default, and deletes the oldest first. A server that already
+has a limit saved keeps it.
+
+To see everything the channel logs, tick **Keep the full messages log** on the
+server's Debug card (below). It is for debugging only: each driver then adds about
+5 MB an hour, and car updates passed between drivers add more as the server fills
+(one driver wrote 6 MB an hour, three wrote 22), so a full freeroam server could log
+gigabytes an hour.
+
 ## Ports
 
 ### The UDP port must be reachable from the internet
@@ -191,13 +214,14 @@ cannot see ports held by unrelated processes on the host; those surface as a Doc
 
 ## Debugging a crash
 
-Each server's edit page has a **Debug** card. Both settings are off by default, and
-a change applies with Save, then Restart.
+Each server's edit page has a **Debug** card. All three settings are off by default,
+and a change applies with Save, then Restart.
 
 | Setting | Effect |
 |---|---|
 | Crash dump for every exception | Passes `-veh_crashdumps` to the server. Dumps go to `Saved Games\ACE-Server\crashdumps` inside the container. |
 | Wine debug output | Sets `WINEDEBUG`. **Errors** is `err+all,fixme-all`; the last choice adds `+seh`, which traces every exception and is very noisy. |
+| Keep the full messages log | Stops dropping the messages channel's routine lines (clock updates, car state) from the log. Can mean gigabytes an hour on a busy server. |
 
 Extra output lands in the container log (the **Logs** page). The log and dumps
 survive a restart, but not the container: copy the dumps out before deleting or

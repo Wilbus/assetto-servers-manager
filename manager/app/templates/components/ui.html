@@ -60,10 +60,12 @@ every 5s [document.visibilityState === 'visible' && !document.querySelector('.ht
     {% if field.help %}<p class="hint">{{ field.help }}</p>{% endif %}
   </div>
 {% else %}
-  <div class="field">
+  <div class="field" {% if field.warning %}x-data="{ warn: {{ 'false' if value in field.recommended else 'true' }} }"{% endif %}>
     <label for="{{ field.path }}">{{ field.label }}</label>
     {% if field.kind == "select" %}
       <select id="{{ field.path }}" name="{{ field.path }}"
+              {% if field.warning %}data-recommended="{{ field.recommended|join(' ') }}"
+                @change="warn = !$el.dataset.recommended.split(' ').includes($el.value)"{% endif %}
               {% for attr, attr_value in (field.hx or {}).items() %}{{ attr }}="{{ attr_value }}" {% endfor %}>
         {% for opt_value, opt_label in field.options %}
           <option value="{{ opt_value }}" {% if value == opt_value %}selected{% endif %}>{{ opt_label }}</option>
@@ -80,6 +82,11 @@ every 5s [document.visibilityState === 'visible' && !document.querySelector('.ht
              value="{{ value if value is not none else '' }}" autocomplete="off">
     {% endif %}
     {% if field.help %}<p class="hint">{{ field.help }}</p>{% endif %}
+    {% if field.warning %}
+      <p class="hint hint-warn" data-testid="warning-{{ field.path }}" role="alert"
+         x-show="warn" {% if value in field.recommended %}style="display: none"{% endif %}>
+        {{ field.warning }}</p>
+    {% endif %}
   </div>
 {% endif %}
 {%- endmacro %}

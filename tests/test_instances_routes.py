@@ -175,15 +175,15 @@ def meta(services, instance) -> dict:
 
 
 def test_a_new_server_gets_the_default_log_limit(services, created) -> None:
-    assert created.log_max_mb == 250 and meta(services, created)["log_max_mb"] == 250
+    assert created.log_max_mb == 1000 and meta(services, created)["log_max_mb"] == 1000
 
 
 def test_the_log_limit_saves(client, services, created, form) -> None:
-    r = client.post(f"/instances/{created.id}/edit", data=dict(form, log_max_mb="1000"))
+    r = client.post(f"/instances/{created.id}/edit", data=dict(form, log_max_mb="2000"))
     assert r.status_code == 200 and "Not saved" not in r.text
-    assert services.store.get(created.id).log_max_mb == 1000
-    assert meta(services, created)["log_max_mb"] == 1000
-    assert 'name="log_max_mb"' in r.text and 'value="1000"' in r.text
+    assert services.store.get(created.id).log_max_mb == 2000
+    assert meta(services, created)["log_max_mb"] == 2000
+    assert 'name="log_max_mb"' in r.text and 'value="2000"' in r.text
 
 
 @pytest.mark.parametrize("value, message", [
@@ -202,7 +202,7 @@ def test_a_bad_log_limit_saves_nothing(client, services, created, form, value,
     assert f'value="{value}"' in r.text and 'value="Renamed"' in r.text
     # ...and nothing was written.
     saved = services.store.get(created.id)
-    assert (saved.log_max_mb, saved.name) == (250, created.name)
+    assert (saved.log_max_mb, saved.name) == (1000, created.name)
     assert services.store.load_config(created)["Server"]["ServerName"] != "Changed"
 
 
@@ -216,7 +216,7 @@ def test_a_server_saved_before_the_log_limit_existed_gets_the_default(
         else:
             doc["log_max_mb"] = value
         path.write_text(json.dumps(doc))
-        assert services.store.get(created.id).log_max_mb == 250
+        assert services.store.get(created.id).log_max_mb == 1000
 
 
 def test_a_form_without_the_log_limit_leaves_it_alone(client, services, created,
@@ -232,8 +232,8 @@ def test_saved_config_encodes(client, services, created, form) -> None:
     cfg = services.store.load_config(created)
     argv = acevo_args.build_launch_args(cfg)
     assert argv[0] == "-serverconfig" and argv[2] == "-seasondefinition"
-    # A config saved without choosing a gameplay log level gets the default.
-    assert argv[4:] == ["-log_debug=gameplay"]
+    # A config saved without choosing log levels gets the defaults.
+    assert argv[4:] == ["-log_debug=gameplay,messages"]
     season = acevo_args.build_season_definition(cfg)
     assert season["event"]["track"] == "Circuit Of The Americas"
     r = client.get(f"/instances/{created.id}/preview")
@@ -247,21 +247,81 @@ def test_debug_settings_save_and_switch_back_off(client, services, created, form
                                         "Debug.GameplayLog": "trace"}))
     cfg = services.store.load_config(created)
     assert cfg["Debug"] == {"CrashDumps": True, "WineDebug": "errors",
-                            "GameplayLog": "trace"}
+                            "KeepAllMessages": False, "GameplayLog": "trace",
+                            "LogLevelsVersion": 2}
     assert acevo_args.build_launch_args(cfg)[4:] == ["-veh_crashdumps",
-                                                     "-log_trace=gameplay"]
+                                                     "-log_trace=gameplay",
+                                                     "-log_debug=messages"]
 
     # An unticked box is simply absent from the post.
     client.post(url, data=dict(form, **{"Debug.WineDebug": "off",
+                                        "Debug.KeepAllMessages": "on",
                                         "Debug.GameplayLog": "default",
                                         "Debug.ServerLog": "debug",
                                         "Debug.TrafficLog": "off"}))
     cfg = services.store.load_config(created)
     assert cfg["Debug"] == {"CrashDumps": False, "WineDebug": "off",
-                            "GameplayLog": "default", "ServerLog": "debug",
-                            "TrafficLog": "off"}
-    assert acevo_args.build_launch_args(cfg)[4:] == ["-log_debug=server",
+                            "KeepAllMessages": True, "GameplayLog": "default",
+                            "ServerLog": "debug", "TrafficLog": "off",
+                            "LogLevelsVersion": 2}
+    assert not acevo_args.filters_messages(cfg)
+    assert acevo_args.build_launch_args(cfg)[4:] == ["-log_debug=server,messages",
                                                      "-log_off=traffic"]
+
+
+def test_a_level_left_at_its_default_is_not_stored(client, services, created,
+                                                  form) -> None:
+    # So it follows the default if a later version changes it.
+    client.post(f"/instances/{created.id}/edit",
+                data=dict(form, **{"Debug.MessagesLog": "debug",
+                                   "Debug.GameplayLog": "debug",
+                                   "Debug.ServerLog": "default",
+                                   "Debug.NetworkLog": "info"}))
+    debug = services.store.load_config(created)["Debug"]
+    assert {k: v for k, v in debug.items() if k.endswith("Log")} == {
+        "NetworkLog": "info"}
+
+
+def selected(html: str, path: str) -> str:
+    """The option a select on the edit page starts on."""
+    select = html.split(f'name="{path}"', 1)[1].split("</select>", 1)[0]
+    return select.split(" selected>", 1)[0].rsplit('value="', 1)[1].split('"', 1)[0]
+
+
+def warned(html: str, path: str) -> bool:
+    tag = html.split(f'data-testid="warning-{path}"', 1)[1].split(">", 1)[0]
+    return "display: none" not in tag
+
+
+def test_a_server_saved_before_this_version_moves_messages_to_debug(
+        client, services, created, form) -> None:
+    cfg = services.store.load_config(created)
+    cfg["Debug"] = {"MessagesLog": "default", "ServerLog": "default",
+                    "GameplayLog": "debug"}  # as every version 1 save left it
+    services.store.save_config(created, cfg)
+    html = client.get(f"/instances/{created.id}/edit").text
+    assert selected(html, "Debug.MessagesLog") == "debug"
+    assert not warned(html, "Debug.MessagesLog")
+    assert "-log_debug=gameplay,messages" in acevo_args.log_flags(cfg)
+
+    client.post(f"/instances/{created.id}/edit", data=form)  # a save of anything
+    debug = services.store.load_config(created)["Debug"]
+    assert "MessagesLog" not in debug and debug["LogLevelsVersion"] == 2
+
+
+@pytest.mark.parametrize("stored, shown", [
+    ("Debug", "debug"),        # unknown: the server runs messages at its default
+    ("verbose", "debug"),
+    ("info", "info"),
+])
+def test_the_edit_page_shows_the_level_the_server_runs_at(
+        client, services, created, stored, shown) -> None:
+    cfg = services.store.load_config(created)
+    cfg["Debug"] = {"MessagesLog": stored, "LogLevelsVersion": 2}
+    services.store.save_config(created, cfg)
+    html = client.get(f"/instances/{created.id}/edit").text
+    assert selected(html, "Debug.MessagesLog") == shown
+    assert warned(html, "Debug.MessagesLog") == (shown != "debug")
 
 
 @pytest.mark.parametrize("overrides, message", [

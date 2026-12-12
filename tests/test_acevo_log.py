@@ -10,6 +10,8 @@ line and the multi-line [Leaderboard] blocks.
   lap, disconnects; the empty server then restarts its season.
 * `practice_invalid_lap.log`: the same, but the completed lap was cut. It still
   gets a "New lap" line; only the [Leaderboard] block says it is invalid.
+* `freeroam_cars.log`: a freeroam server at messages Debug, cut down to the lines
+  around one driver joining in an MX-5, changing to an M2 and leaving.
 """
 
 from __future__ import annotations
@@ -26,8 +28,10 @@ from helpers import (
     FIXTURES,
     MID,
     SAM,
+    car_line,
     join_line,
     lap_line,
+    launch_line,
     leaderboard_lines,
 )
 
@@ -306,3 +310,121 @@ def test_lap_time_parsing(text: str, ms: int) -> None:
     join(roster, CAR_A, "Ava Racer", AVA)
     lap(roster, CAR_A, text)
     assert roster.drivers()[0].best_ms == ms
+
+
+# -- cars -------------------------------------------------------------------------- #
+
+
+def cars(roster: AcEvoRoster) -> list[str | None]:
+    return [d.car for d in roster.drivers()]
+
+
+@pytest.mark.parametrize("until, expected", [
+    ("18:08:21", [None]),                 # joined, car not named yet
+    ("18:12:26", ["Mazda MX-5 ND Cup"]),
+    ("18:12:29", [None]),                 # new car: never shown as the old one
+    ("18:14:51", ["BMW M2 Coupe"]),
+    ("18:15:00", []),                     # left
+])
+def test_the_captured_car_change(until, expected) -> None:
+    roster = AcEvoRoster()
+    feed_until(roster, read_log("freeroam_cars.log"), until)
+    assert cars(roster) == expected
+
+
+def test_a_car_named_before_the_join_line_still_counts() -> None:
+    roster = AcEvoRoster()
+    roster.feed(car_line((CAR_A, AVA, "BMW M2 Coupe")))
+    join(roster, CAR_A, "Ava Racer", AVA)
+    assert cars(roster) == ["BMW M2 Coupe"]
+
+
+def test_each_driver_gets_their_own_car() -> None:
+    roster = AcEvoRoster()
+    join(roster, CAR_A, "Ava Racer", AVA)
+    join(roster, CAR_B, "mid night", MID)
+    roster.feed(car_line((CAR_B, MID, "Toyota GR86"), (CAR_A, AVA, "BMW M2 Coupe"),
+                         key="updated"))
+    assert cars(roster) == ["BMW M2 Coupe", "Toyota GR86"]
+
+
+def test_a_new_server_run_forgets_cars() -> None:
+    roster = AcEvoRoster()
+    roster.feed(car_line((CAR_A, AVA, "BMW M2 Coupe")))
+    roster.feed("[2026-12-12 11:00:00.000] [server] [info] Start Server Again\r")
+    join(roster, CAR_A, "Ava Racer", AVA)
+    assert cars(roster) == [None]
+
+
+@pytest.mark.parametrize("payload", [
+    '{"added":[{"net_id_string":"1","car_na',          # cut short
+    '["net_id_string"]',
+    '{"added":5,"net_id_string":"1"}',
+    '{"added":[5,"x",{"net_id_string":"1"}]}',
+    '{"added":[{"net_id_string":"1","car_name":"X","car_id":{"a":"x","b":"1"}}]}',
+    '{"added":[{"net_id_string":"","car_name":"X","car_id":{"a":"1","b":"1"}}]}',
+    'no json "net_id_string"',
+])
+def test_a_malformed_car_payload_is_ignored(payload) -> None:
+    roster = AcEvoRoster()
+    join(roster, CAR_A, "Ava Racer", AVA)
+    roster.feed("[2026-12-12 10:00:05.000] [messages] [debug] clientTcp: submitted "
+                f"command payload {payload}\r")
+    assert cars(roster) == [None]
+
+
+def test_cars_are_forgotten_with_their_driver() -> None:
+    roster = AcEvoRoster()
+    for n in range(50):  # car changes replace the name rather than add one
+        car = f"{n:016x}-{n:016x}"
+        join(roster, car, "Ava Racer", AVA)
+        roster.feed(car_line((car, AVA, f"Car {n}"), key="updated"))
+    assert cars(roster) == ["Car 49"] and len(roster._models) == 1
+    roster.feed("[2026-12-12 10:30:00.000] [server] [info] [C:1|G:0] "
+                "[ServerVehicleSystem][x] Destroying Car(0) By ConnectionID "
+                f"(Ava Racer\t{AVA})\r")
+    assert roster.drivers() == [] and roster._models == {}
+
+
+def test_car_ids_match_however_their_hex_is_padded() -> None:
+    # Joined as hex in the log, as decimal halves in the payload and leaderboard.
+    short = "1a1a1a1a1a1a1a1-b1b1b1b1b1b1b1b1"  # 15 digits: no leading zero
+    roster = AcEvoRoster()
+    join(roster, short, "Ava Racer", AVA)
+    roster.feed(car_line(("01a1a1a1a1a1a1a1-b1b1b1b1b1b1b1b1", AVA, "BMW M2 Coupe")))
+    lap(roster, short, "2:43.419")
+    for line in leaderboard_lines(("01a1a1a1a1a1a1a1-b1b1b1b1b1b1b1b1", 163_419, 1)):
+        roster.feed(line)
+    ava = roster.drivers()[0]
+    assert (ava.car, ava.last_valid) == ("BMW M2 Coupe", False)
+
+
+@pytest.mark.parametrize("args, reports", [
+    ("-log_debug=gameplay,messages", True),
+    ("-log_trace=messages -log_debug=gameplay", True),
+    ("-log_debug=gameplay", False),
+    ("-log_debug=messages,gameplay -log_info=messages", False),  # last one wins
+    ("-log_debug=gameplay -log_off=messages", False),
+    ("", False),
+])
+def test_the_launch_flags_say_whether_cars_are_reported(args, reports) -> None:
+    roster = AcEvoRoster()
+    assert roster.reports_cars() is None
+    roster.feed(launch_line(args) + "\n")
+    roster.feed("[2026-12-12 10:00:00.000] [server] [info] Start Server Test\r")
+    assert roster.reports_cars() is reports
+
+
+def test_without_the_launch_line_a_debug_message_says_so() -> None:
+    roster = AcEvoRoster()
+    feed_until(roster, read_log("freeroam_cars.log"), "18:08:01")
+    assert roster.reports_cars() is None  # nothing at messages Debug yet
+    feed_until(roster, read_log("freeroam_cars.log"), "18:09:00")
+    assert roster.reports_cars() is True
+
+
+def test_a_debug_message_does_not_overrule_the_launch_line() -> None:
+    roster = AcEvoRoster()
+    roster.feed(launch_line("-log_debug=gameplay"))
+    roster.feed(car_line((CAR_A, AVA, "BMW M2 Coupe")))
+    assert roster.reports_cars() is False
