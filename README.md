@@ -268,6 +268,26 @@ Any `.json` the mod author shipped wins: a package that has one is never
 regenerated, only checked — and if the names it declares are not among the
 packfile's mechanical presets, that is flagged too.
 
+## Player count
+
+Each server card shows a live `players / max` count. It comes from the server
+itself: the AC EVO server's HTTP port (`HttpPort` in its config) answers `GET /`
+with a small status document,
+
+```
+{ "clients": 3, "version": 6, "protocol": 8 }
+```
+
+and `clients` is the number of connected players. Nothing else on that port
+answers -- every other path is a 404. The manager asks only servers that are
+running, all at once with a one-second timeout, and stores nothing: like container
+status, the number is whatever the server says right now.
+
+Servers use host networking, so from inside the manager's container that port is
+on the Docker host, which `docker-compose.yml` maps to `host.docker.internal`.
+`GAME_HOST` overrides it. A running server that does not answer shows `? / max`:
+it is still starting, or the manager cannot reach the host (check `GAME_HOST`).
+
 ## Ports
 
 ### The UDP port must be reachable from the internet
@@ -304,29 +324,75 @@ cannot see ports held by unrelated processes on the host; those surface as a Doc
 |---|---|
 | `shared/acevo_args.py` | `server_launcher.json` → the two launch blobs. Copied into both images. |
 | `images/acevo-server/` | The per-server image: Wine + the launch wrapper. No steamcmd. |
+| `manager/app/main.py` | `create_app()`: wires settings and services into the app. |
+| `manager/app/routes/` | HTTP routes, one module per page. Thin by design. |
+| `manager/app/services/` | What the routes call: instance lifecycle and validation, mod handling, player counts. |
+| `manager/app/web.py` | Rendering, toasts, asset URLs. |
 | `manager/app/games/base.py` | The `GameAdapter` seam. |
-| `manager/app/games/acevo.py` | Everything AC-EVO-specific. |
+| `manager/app/games/acevo.py` | Everything AC-EVO-specific, including the player-count probe. |
 | `manager/app/steam.py` | steamcmd provisioning, pty runner, Guard handling. |
 | `manager/app/mods.py` | The mod store: packages, uploads, hardened extraction. |
 | `manager/app/games/kspkg.py` | Reads car metadata out of a packfile. |
 | `manager/app/docker_ctl.py` | Container lifecycle and label-based discovery. |
-| `tests/` | Encoder regression against known-good launcher output. |
+| `manager/app/templates/`, `static/` | The GUI: Jinja templates, one stylesheet, small scripts. |
+| `tests/` | Unit, route and browser tests; see [Tests](#tests). |
 
 ### Adding a game
 
 Implement the `GameAdapter` protocol in `manager/app/games/`, `register()` it, and
-add an image if the game needs a different runtime. `main.py` and `docker_ctl.py`
-never import a concrete adapter.
+add an image if the game needs a different runtime. The routes, services and
+`docker_ctl.py` never import a concrete adapter.
+
+## The GUI
+
+Server-rendered HTML: Jinja templates, [htmx](https://htmx.org) 2.0.4 for requests
+that update part of a page, and [Alpine.js](https://alpinejs.dev) 3.17.6 for the
+little client state there is (the car table filter, unsaved-changes flag, toasts).
+Both are vendored under `static/vendor/`, so there is no build step and nothing is
+fetched from a CDN -- the GUI works on a LAN with no internet access.
+
+* Actions (start, stop, save, upload...) post with htmx and swap only what changed;
+  the result is a toast. Every form still works as a plain POST without JavaScript.
+* The server list polls one endpoint every 5 s for each card's status and player
+  count, swapped in out of band so the rest of the card is left alone. Polling
+  pauses while the tab is hidden or an action is in flight.
+* Logs and steamcmd output stream over server-sent events.
+* Static URLs carry a content hash (`app.css?v=...`) and are cached for good;
+  pages themselves are `no-store`.
 
 ## Tests
 
+Everything runs from a project-local virtualenv that the script creates and keeps
+in sync with `requirements-dev.txt` (it also downloads Chromium for Playwright the
+first time):
+
 ```bash
-python3 tests/test_acevo_args.py          # encoder, no dependencies
-python3 tests/test_mods.py                # mod store, catalog merge, materialisation
-python3 tests/test_kspkg.py               # packfile decoding
-KSPKG=/path/to/mod.kspkg python3 tests/test_kspkg.py   # ...against a real packfile
-STEAM_LIBRARY_DIR=... python3 tests/smoke_manager.py   # routes + validation
+scripts/test.sh                          # the whole suite, including the browser
+scripts/test.sh -m "not browser"         # fast loop, no Chromium
+scripts/test.sh tests/browser/test_edit_ui.py --headed --slowmo 300   # watch it
+KSPKG=/path/to/mod.kspkg scripts/test.sh tests/test_kspkg.py          # a real packfile
 ```
+
+No Docker daemon, game install or Steam account is needed. The tests run against:
+
+* `tests/fixtures/game/` -- a miniature dedicated-server install (a few cars and
+  tracks, same file shapes as the real one);
+* `FakeDocker` (`tests/fakes.py`) -- an in-memory daemon that fails loudly if any
+  code path tries to reach a real one;
+* `StubGameServer` -- answers like a server's HTTP status port, for player counts;
+* `tests/fake_steamcmd/steamcmd.sh` -- prompts for Steam Guard like the real thing.
+
+| Layer | Where | What |
+|---|---|---|
+| Unit | `tests/test_*.py` | encoder, packfiles, mod store, steamcmd job, helpers |
+| Routes | `tests/test_*_routes.py` | every route and error path, in-process |
+| Browser | `tests/browser/` | every page in headless Chromium: clicks, swaps, streams, dialogs |
+| End to end | `tests/test_steam_e2e.py` | real uvicorn + steamcmd under a pty |
+| Real install | `tests/test_real_library.py` | the routes against `STEAM_LIBRARY_DIR`; skipped without it |
+
+If Chromium will not launch for want of system libraries, install them once with
+`sudo .venv/bin/playwright install-deps chromium`. Lint with `.venv/bin/ruff check
+manager tests`.
 
 `tests/fixtures/known_good_cmdline.txt` holds blobs produced by the real
 ServerLauncher.exe. It is the only ground truth for the wire format, so the encoder

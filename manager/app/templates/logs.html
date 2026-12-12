@@ -1,47 +1,24 @@
 {% extends "base.html" %}
-{% block title %}{{ instance.name }} — logs{% endblock %}
+{% from "components/ui.html" import icon %}
+{% block title %}{{ instance.name }} logs{% endblock %}
+{% block scripts %}
+  <script src="{{ asset('js/log-pane.js') }}" defer></script>
+  <script src="{{ asset('js/logs.js') }}" defer></script>
+{% endblock %}
 {% block content %}
 <div class="page-head">
   <div>
-    <h1>{{ instance.name }} — logs</h1>
-    <p class="muted mono">{{ instance.id }}</p>
+    <a class="back-link" href="/">{{ icon('back') }} Servers</a>
+    <h1>{{ instance.name }} <span class="pill" id="log-state" data-testid="log-state">connecting</span></h1>
+    <p class="subtitle mono">{{ instance.id }}</p>
   </div>
   <div class="actions">
     <label class="inline"><input type="checkbox" id="follow" checked> Follow</label>
-    <label class="inline"><input type="checkbox" id="wrap" data-wrap-target="log" checked>
-      Wrap</label>
-    <a class="button" href="/instances/{{ instance.id }}/edit">Edit</a>
-    <a class="button" href="/">Back</a>
+    <label class="inline"><input type="checkbox" id="wrap" data-wrap-target="log" checked> Wrap</label>
+    <a class="btn btn-sm" id="log-reconnect" href="" hidden>{{ icon('restart') }}<span>Reconnect</span></a>
+    <a class="btn btn-sm" href="/instances/{{ instance.id }}/edit">{{ icon('edit') }}<span>Edit</span></a>
   </div>
 </div>
 
-<pre id="log" class="log"></pre>
-
-<script src="/static/log-controls.js"></script>
-<script>
-(function () {
-  const pane = createLogPane(document.getElementById('log'),
-                             document.getElementById('follow'));
-  const source = new EventSource('/instances/{{ instance.id }}/logs/stream');
-  let closedOnPurpose = false;
-
-  source.addEventListener('line', function (event) { pane.append(event.data); });
-
-  // The container stopped: there is nothing more to follow.
-  source.addEventListener('end', function () {
-    closedOnPurpose = true;
-    source.close();
-    pane.append('');
-    pane.append('[log ended — reload to follow again]');
-  });
-
-  source.onerror = function () {
-    // Never auto-reconnect: it would replay the tail on top of itself.
-    source.close();
-    if (closedOnPurpose) return;
-    pane.append('');
-    pane.append('[stream closed — reload to reconnect]');
-  };
-})();
-</script>
+<pre id="log" class="log" data-stream="/instances/{{ instance.id }}/logs/stream"></pre>
 {% endblock %}

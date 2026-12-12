@@ -1,21 +1,26 @@
 {% extends "base.html" %}
+{% from "components/ui.html" import icon %}
+{% block title %}Servers{% endblock %}
 {% block content %}
 <div class="page-head">
-  <h1>Instances</h1>
-  <a class="button primary" href="/instances/new">New server</a>
+  <div>
+    <h1>Servers</h1>
+    <p class="subtitle">Steam library <code>{{ library }}</code></p>
+  </div>
+  <a class="btn btn-primary" href="/instances/new" data-testid="new-server">
+    {{ icon('plus') }}<span>New server</span></a>
 </div>
 
-<p class="muted">Steam library: <code>{{ library }}</code></p>
-
-{% if not rows %}
-  <div class="card empty">
-    <p>No servers yet.</p>
-    <p class="muted">Create one, then install the game from the Steam tab if you
-      have not already.</p>
-  </div>
-{% else %}
-  <div id="rows" hx-get="/instances/rows" hx-trigger="every 5s" hx-swap="innerHTML">
-    {% include "_rows.html" %}
-  </div>
-{% endif %}
+<div id="instances">
+  {% if rows %}
+    {# One poll refreshes every card's status block out of band; it pauses while
+       the tab is hidden or while an action is in flight. #}
+    <div class="card-grid" hx-get="/instances/status" hx-swap="none"
+         hx-trigger="every 5s [document.visibilityState === 'visible' && !document.querySelector('.htmx-request')]">
+      {% for row in rows %}{% include "_instance_card.html" %}{% endfor %}
+    </div>
+  {% else %}
+    {% include "_empty.html" %}
+  {% endif %}
+</div>
 {% endblock %}

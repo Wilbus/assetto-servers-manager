@@ -38,11 +38,17 @@ class Settings:
     steam_user: str
     steam_pass: str
 
+    # Overrides the game adapter's own image when set; empty means "the adapter's".
     server_image: str
     container_prefix: str
     # uid the game runs as inside its container; instance dirs are chowned to it so
     # the server can write results. 1010 is docker-wine's wineuser.
     server_uid: int
+
+    # Where this process reaches a game server's own HTTP port (for the player
+    # count). Servers use host networking, so from inside the manager's container
+    # that is the Docker host, which compose maps to host.docker.internal.
+    game_host: str = "host.docker.internal"
 
     @property
     def instances_dir(self) -> Path:
@@ -66,23 +72,12 @@ class Settings:
         """Bind source for the mods this instance actually uses."""
         return f"{self.host_instance_dir(instance_id)}/mods"
 
-    def to_host_library(self, library: Path | str) -> str:
-        """Translate a manager-visible library path back to its host path.
+    def to_local_library(self, library: Path | str) -> Path:
+        """A host library path as this process should open it.
 
         Libraries other than the default are expected to live *under* the mounted
         parent, so this is a prefix swap rather than a lookup table.
         """
-        library = str(library).rstrip("/")
-        base = str(self.library_dir).rstrip("/")
-        if library == base:
-            return self.host_library_dir.rstrip("/")
-        if library.startswith(base + "/"):
-            return self.host_library_dir.rstrip("/") + library[len(base):]
-        # Already a host path (e.g. read straight out of instance.json).
-        return library
-
-    def to_local_library(self, library: Path | str) -> Path:
-        """Inverse of to_host_library: a host path as this process should open it."""
         library = str(library).rstrip("/")
         base = self.host_library_dir.rstrip("/")
         if library == base:
@@ -113,7 +108,8 @@ def load_settings() -> Settings:
         session_max_age=int(os.environ.get("SESSION_MAX_AGE", "86400")),
         steam_user=os.environ.get("STEAM_USER", ""),
         steam_pass=os.environ.get("STEAM_PASS", ""),
-        server_image=os.environ.get("SERVER_IMAGE", "acevo-server:latest"),
+        server_image=os.environ.get("SERVER_IMAGE", ""),
         container_prefix=os.environ.get("CONTAINER_PREFIX", "acevo"),
         server_uid=int(os.environ.get("SERVER_UID", "1010")),
+        game_host=os.environ.get("GAME_HOST", "host.docker.internal"),
     )

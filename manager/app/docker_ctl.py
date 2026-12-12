@@ -10,9 +10,9 @@ from __future__ import annotations
 import codecs
 import re
 import threading
+from collections.abc import Iterator
 from contextlib import suppress
 from dataclasses import dataclass
-from typing import Iterator
 
 import docker
 from docker.errors import APIError, ImageNotFound, NotFound
@@ -20,6 +20,7 @@ from docker.errors import APIError, ImageNotFound, NotFound
 from .config import Settings
 from .games import GameAdapter
 from .instances import Instance, InstanceStore
+from .util.text import visible_line
 
 LABEL_MANAGED = "acevo.managed"
 LABEL_INSTANCE = "acevo.instance"
@@ -29,9 +30,9 @@ LABEL_GAME = "acevo.game"
 # entrypoint links this into the wine prefix; both sides must agree on it.
 MODS_BIND = "/mods"
 
-
-# Colour codes and cursor movement: noise in a <pre>.
-_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+# `docker ps` summary text, e.g. "Exited (137) 2 hours ago", "Up 5 min (healthy)".
+_EXITED = re.compile(r"Exited \((-?\d+)\)")
+_HEALTH = re.compile(r"\((healthy|unhealthy|health: starting)\)")
 
 
 class DockerError(Exception):
@@ -63,6 +64,28 @@ class Status:
 
 
 MISSING = Status(False, "missing", None, None, None, None)
+
+
+def _status_from_summary(attrs: dict) -> Status:
+    """A Status from one `docker ps` row (a sparse container), without inspecting.
+
+    The summary has no ExitCode or StartedAt fields; the exit code is read back out
+    of the human-readable status text, which is the only place the list API has it.
+    """
+    state = attrs.get("State")
+    if isinstance(state, dict):
+        state = state.get("Status")
+    text = attrs.get("Status") or ""
+    exited = _EXITED.search(text)
+    health = _HEALTH.search(text)
+    return Status(
+        exists=True,
+        state=state or "unknown",
+        health=health.group(1).removeprefix("health: ") if health else None,
+        started_at=None,
+        exit_code=int(exited.group(1)) if exited else None,
+        container_id=(attrs.get("Id") or "")[:12] or None,
+    )
 
 
 class DockerController:
@@ -109,14 +132,22 @@ class DockerController:
             container_id=container.short_id,
         )
 
-    def managed_containers(self) -> list:
-        """Every container this manager owns, including orphans whose instance
-        directory has been removed by hand."""
+    def statuses(self) -> dict[str, Status]:
+        """Status of every container on the daemon, keyed by container name.
+
+        One list call however many instances there are -- the instance page polls
+        this, so a per-instance inspect would multiply by tabs and by servers.
+        Callers look their instance up with container_name(); absent means MISSING.
+        """
         try:
-            return self.client.containers.list(
-                all=True, filters={"label": f"{LABEL_MANAGED}=1"})
+            containers = self.client.containers.list(all=True, sparse=True)
         except APIError as exc:
             raise DockerError(str(exc)) from exc
+        found: dict[str, Status] = {}
+        for container in containers:
+            for name in container.attrs.get("Names") or []:
+                found[name.lstrip("/")] = _status_from_summary(container.attrs)
+        return found
 
     # -- lifecycle -----------------------------------------------------------
 
@@ -136,6 +167,7 @@ class DockerController:
             existing.remove(force=True)
 
         host_game_dir = self.store.host_game_dir(instance)
+        image = self.settings.server_image or adapter.image
 
         # Host networking, not published ports. Going through Docker's NAT
         # (docker-proxy) breaks the AC EVO backend's UDP reachability probe: the
@@ -152,7 +184,7 @@ class DockerController:
 
         try:
             return self.client.containers.create(
-                image=adapter.image,
+                image=image,
                 name=self.container_name(instance),
                 detach=True,
                 environment=adapter.container_env(cfg, host_game_dir),
@@ -183,9 +215,8 @@ class DockerController:
             )
         except ImageNotFound:
             raise DockerError(
-                f"Image {adapter.image!r} not found. Build it with:\n"
-                f"  docker build -t {adapter.image} "
-                f"-f images/acevo-server/Dockerfile .") from None
+                f"Image {image!r} not found. Build the server images with "
+                "./build.sh, or point SERVER_IMAGE at one that exists.") from None
         except APIError as exc:
             raise DockerError(_explain(exc)) from exc
 
@@ -358,22 +389,15 @@ class LogFollow:
                 partial += decoder.decode(chunk)
                 *complete, partial = partial.split("\n")
                 for line in complete:
-                    yield _clean_line(line)
+                    yield visible_line(line)
             partial += decoder.decode(b"", final=True)
             if partial:
-                yield _clean_line(partial)
+                yield visible_line(partial)
         except Exception as exc:  # noqa: BLE001 - shown in the pane
             if not self._closed:
                 yield f"(log stream ended: {exc})"
         finally:
             self.close()
-
-
-def _clean_line(line: str) -> str:
-    """What a terminal would show: progress bars redraw with a bare \\r, so
-    only the text after the last one is still visible."""
-    line = _ANSI.sub("", line).rstrip("\r")
-    return line.rsplit("\r", 1)[-1]
 
 
 def _explain(exc: APIError) -> str:

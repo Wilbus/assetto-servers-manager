@@ -16,6 +16,10 @@ services:
     restart: unless-stopped
     ports:
       - "${MANAGER_BIND:-127.0.0.1}:${MANAGER_PORT:-8080}:8080"
+    # Servers run with host networking, so their HTTP status port (the player
+    # count) is on the Docker host; this name reaches it from inside the manager.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       # Root-equivalent on the host. Do not expose this service to the internet.
       - /var/run/docker.sock:/var/run/docker.sock
@@ -29,6 +33,7 @@ services:
       STEAM_USER: ${STEAM_USER:-}
       STEAM_PASS: ${STEAM_PASS:-}
       SERVER_IMAGE: ${SERVER_IMAGE:-acevo-server:latest}
+      GAME_HOST: ${GAME_HOST:-host.docker.internal}
       DATA_DIR: /data
       LIBRARY_DIR: /library
       # Host paths: the manager creates *sibling* containers on the host daemon,

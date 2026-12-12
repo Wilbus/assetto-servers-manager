@@ -11,7 +11,7 @@ Field numbers come from the LogicScene.proto FileDescriptorProto in the SDK's
 AssettoCorsaEVOEditor.exe -- see
 manager/app/games/kspkg.py.
 
-Run:  python3 tests/test_kspkg.py
+Run:  scripts/test.sh tests/test_kspkg.py
 """
 
 from __future__ import annotations
@@ -19,15 +19,12 @@ from __future__ import annotations
 import os
 import random
 import shutil
-import sys
 import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "manager"))
-sys.path.insert(0, str(ROOT / "shared"))
+import pytest
 
-from app.games import kspkg  # noqa: E402
+from app.games import kspkg
 
 
 def varint(value: int) -> bytes:
@@ -492,8 +489,7 @@ def test_real_mod_if_available() -> None:
     """
     real = os.environ.get("KSPKG")
     if not real or not Path(real).is_file():
-        print("     (skipped: set KSPKG to a real packfile to run this)")
-        return
+        pytest.skip("set KSPKG to a real packfile to run this")
     scan = kspkg.scan(Path(real))
     assert scan.cars, "no car recovered from the real packfile"
     print(f"     recovered {len(scan.cars)} car(s): "
@@ -505,17 +501,3 @@ def test_real_mod_if_available() -> None:
     # came from scanning and the ids are candidates rather than an answer.
     assert scan.indexed, "real packfile should have been read through its table"
     assert scan.mech_presets, "a mod with no mechanical preset cannot be selected"
-
-
-if __name__ == "__main__":
-    failures = 0
-    for name, fn in sorted(globals().items()):
-        if not name.startswith("test_"):
-            continue
-        try:
-            fn()
-            print(f"PASS {name}")
-        except AssertionError as exc:
-            failures += 1
-            print(f"FAIL {name}: {exc}")
-    sys.exit(1 if failures else 0)

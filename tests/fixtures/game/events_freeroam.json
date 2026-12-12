@@ -1,0 +1,6 @@
+{
+  "events": [
+    {"track": "Eifel", "layout": "Freeroam", "event_name": "Freeroam", "track_length": 0, "max_pit_slot": 500, "spawns": [{"name": "Touristenfahrten", "max_pit_slot": 21}, {"name": "Welcherath", "max_pit_slot": 4}, {"name": "Adenau", "max_pit_slot": 12}, {"name": "Müllenbach", "max_pit_slot": 6}], "is_rolling_start_allowed": false},
+    {"track": "Test Island", "layout": "Coast", "event_name": "Freeroam", "track_length": 0, "max_pit_slot": 40, "spawns": [{"name": "Harbour", "max_pit_slot": 10}, {"name": "Lighthouse", "max_pit_slot": 5}], "is_rolling_start_allowed": false}
+  ]
+}

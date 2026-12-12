@@ -1,0 +1,35 @@
+{% from "components/ui.html" import icon, action %}
+{% set instance = row.instance %}
+<article class="card instance-card" id="card-{{ instance.id }}"
+         data-testid="instance-card" data-instance="{{ instance.id }}">
+  <header class="instance-head">
+    <h2><a href="/instances/{{ instance.id }}/edit">{{ instance.name }}</a></h2>
+    <p class="meta mono">{{ instance.id }} · {{ instance.adapter.display_name }}</p>
+  </header>
+
+  {% include "_status.html" %}
+
+  {% if row.error %}<p class="alert alert-error small">{{ icon('alert') }}<span>{{ row.error }}</span></p>{% endif %}
+
+  <dl class="facts">
+    {% for key, value in row.summary.items() %}
+      <div {% if key == "Track" %}class="wide"{% endif %}><dt>{{ key }}</dt><dd>{{ value }}</dd></div>
+    {% endfor %}
+    <div class="wide">
+      <dt>Ports</dt>
+      <dd>{% for spec in row.ports %}<span class="chip">{{ spec.port }}/{{ spec.protocol }}</span>{% endfor %}</dd>
+    </div>
+  </dl>
+
+  <footer class="card-actions">
+    <a class="btn btn-sm" href="/instances/{{ instance.id }}/edit" data-testid="edit">
+      {{ icon('edit') }}<span>Edit</span></a>
+    <a class="btn btn-sm" href="/instances/{{ instance.id }}/logs" data-testid="logs">
+      {{ icon('terminal') }}<span>Logs</span></a>
+    <span class="push"></span>
+    {{ action("/instances/" ~ instance.id ~ "/delete", "Delete", "trash", "#card-" ~ instance.id,
+              kind="btn-ghost", testid="delete",
+              confirm="Delete " ~ instance.name ~ "? Its container and config directory are removed. Game files are untouched.",
+              confirm_label="Delete", confirm_title="Delete server") }}
+  </footer>
+</article>

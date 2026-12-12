@@ -10,13 +10,11 @@ from __future__ import annotations
 import secrets
 
 from fastapi import HTTPException, Request, status
-from fastapi.responses import RedirectResponse
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 
 from .config import Settings
 
 COOKIE_NAME = "acevo_session"
-PUBLIC_PATHS = ("/login", "/static", "/healthz")
 
 
 class Auth:
@@ -71,7 +69,3 @@ def requires_auth(request: Request) -> None:
         status_code=status.HTTP_307_TEMPORARY_REDIRECT,
         headers={"Location": "/login"},
     )
-
-
-def login_redirect() -> RedirectResponse:
-    return RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)

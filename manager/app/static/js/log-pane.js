@@ -66,5 +66,9 @@ window.createLogPane = function (pane, followBox) {
       }
     },
     flush: flush,
+    clear: function () {
+      pending = [];
+      pane.textContent = '';
+    },
   };
 };

@@ -1,49 +1,23 @@
-{# The mode-dependent region of the edit form: the section cards plus the
-   sessions table. Everything here depends on the game mode or the selected
-   track, so when either changes HTMX swaps this whole block in place from
-   /edit/mode-fragment rather than waiting for a save. #}
+{# The mode-dependent region of the edit form: the section cards plus the sessions
+   table. Everything here depends on the game mode or the selected track, so when
+   either changes HTMX swaps this whole block in place from /edit/mode-fragment
+   rather than waiting for a save. #}
+{% from "components/ui.html" import field as render_field, session_row %}
 <div id="mode-dependent">
   {% for section in sections %}
-  <div class="card">
+  <section class="card" data-section="{{ section }}">
     <h2>{{ section }}</h2>
-    <div class="grid">
+    <div class="form-grid">
       {% for field in fields if field.section == section %}
-        {% set value = get(cfg, field.path) %}
-        <div class="field">
-          <label for="{{ field.path }}">{{ field.label }}</label>
-          {% if field.kind == "select" %}
-            <select id="{{ field.path }}" name="{{ field.path }}"
-                    {% for attr_name, attr_value in (field.hx or {}).items() %}{{ attr_name }}="{{ attr_value }}" {% endfor %}>
-              {% for opt_value, opt_label in field.options %}
-                <option value="{{ opt_value }}" {% if value == opt_value %}selected{% endif %}>
-                  {{ opt_label }}</option>
-              {% endfor %}
-            </select>
-          {% elif field.kind == "bool" %}
-            <input type="checkbox" id="{{ field.path }}" name="{{ field.path }}"
-                   {% if value %}checked{% endif %}>
-          {% elif field.kind == "int" %}
-            <input type="number" id="{{ field.path }}" name="{{ field.path }}"
-                   value="{{ value if value is not none else '' }}"
-                   {% if field.minimum is not none %}min="{{ field.minimum }}"{% endif %}
-                   {% if field.maximum is not none %}max="{{ field.maximum }}"{% endif %}>
-          {% else %}
-            <input type="{{ 'password' if field.kind == 'password' else 'text' }}"
-                   id="{{ field.path }}" name="{{ field.path }}"
-                   value="{{ value if value is not none else '' }}"
-                   autocomplete="off">
-          {% endif %}
-          {% if field.help %}<p class="hint">{{ field.help }}</p>{% endif %}
-        </div>
+        {{ render_field(field, get(cfg, field.path)) }}
       {% endfor %}
 
       {% if section == "Event" %}
         <div class="field wide">
           <label for="track">Track</label>
           <select id="track" name="Event.SelectedTrackValue"
-                  hx-get="edit/mode-fragment"
-                  hx-target="#mode-dependent" hx-swap="outerHTML"
-                  hx-include="#edit-form">
+                  hx-get="edit/mode-fragment" hx-target="#mode-dependent"
+                  hx-swap="outerHTML" hx-include="#edit-form">
             {% set current = get(cfg, "Event.SelectedTrackValue") %}
             {% if not events %}
               <option value="{{ current or '' }}">{{ current or 'no event list available' }}</option>
@@ -51,13 +25,11 @@
             {% for event in events %}
               {% set value = track_value(event) %}
               <option value="{{ value }}" {% if value == current %}selected{% endif %}>
-                {{ event.track }} — {{ event.layout }} ({{ event.max_pit_slot }} pits,
-                {{ event.track_length }} m)
-              </option>
+                {{ event.track }} — {{ event.layout }} ({{ event.max_pit_slot }} pits, {{ event.track_length }} m)</option>
             {% endfor %}
           </select>
-          <p class="hint">The track list follows the selected game mode and updates
-            when you change it.</p>
+          <p class="hint">The track list follows the selected game mode and updates when
+            you change it.</p>
         </div>
       {% elif section == "Freeroam" %}
         <div class="field">
@@ -68,8 +40,7 @@
               <option value="{{ spawn or '' }}">{{ spawn or 'no spawn list available' }}</option>
             {% endif %}
             {% for s in spawns %}
-              <option value="{{ s.name }}" {% if s.name == spawn %}selected{% endif %}>
-                {{ s.name }} ({{ s.max_pit_slot }} slots)</option>
+              <option value="{{ s.name }}" {% if s.name == spawn %}selected{% endif %}>{{ s.name }} ({{ s.max_pit_slot }} slots)</option>
             {% endfor %}
           </select>
         </div>
@@ -77,40 +48,30 @@
         <input type="hidden" name="freeroam_present" value="1">
       {% endif %}
     </div>
-  </div>
+  </section>
   {% endfor %}
 
   {% if not freeroam %}
-  <div class="card">
+  <section class="card" data-section="Sessions">
     <h2>Sessions</h2>
-    <p class="hint">Only the sessions this game mode emits are sent to the server;
-      the rest are kept in the file but greyed out.</p>
-    <table class="sessions">
-      <thead>
-        <tr><th>Session</th><th>Length&nbsp;(s)</th><th>Laps</th><th>Hour</th>
-            <th>Min</th><th>Time&nbsp;×</th><th>Box&nbsp;wait</th><th>Overtime</th>
-            <th>Timed</th></tr>
-      </thead>
-      <tbody>
-        {% for key in session_keys %}
-          {% set s = get(cfg, "Sessions." ~ key, {}) or {} %}
-          {% set active = key in emitted_sessions %}
-          <tr class="{{ '' if active else 'inactive' }}">
-            <th scope="row">{{ s.get("Name", key) }}</th>
-            <td><input type="number" name="Sessions.{{ key }}.Length" value="{{ s.get('Length', 0) }}" {% if not active %}disabled{% endif %}></td>
-            <td><input type="number" name="Sessions.{{ key }}.Duration" value="{{ s.get('Duration', 0) }}" {% if not active %}disabled{% endif %}></td>
-            <td><input type="number" name="Sessions.{{ key }}.Hour" value="{{ s.get('Hour', 12) }}" min="0" max="23" {% if not active %}disabled{% endif %}></td>
-            <td><input type="number" name="Sessions.{{ key }}.Minute" value="{{ s.get('Minute', 0) }}" min="0" max="59" {% if not active %}disabled{% endif %}></td>
-            <td><input type="number" name="Sessions.{{ key }}.TimeMultiplier" value="{{ s.get('TimeMultiplier', 1) }}" min="0" {% if not active %}disabled{% endif %}></td>
-            <td><input type="number" name="Sessions.{{ key }}.MaxWaitToBox" value="{{ s.get('MaxWaitToBox', 10) }}" {% if not active %}disabled{% endif %}></td>
-            <td><input type="number" name="Sessions.{{ key }}.OvertimeWaitingNextSession" value="{{ s.get('OvertimeWaitingNextSession', 10) }}" {% if not active %}disabled{% endif %}></td>
-            <td><input type="checkbox" name="Sessions.{{ key }}.forceTimeDuration" {% if s.get('forceTimeDuration', True) %}checked{% endif %} {% if not active %}disabled{% endif %}></td>
-          </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-    <p class="hint">A race with <em>Timed</em> unchecked uses <em>Laps</em> instead
-      of <em>Length</em>.</p>
-  </div>
+    <p class="hint" style="margin: -0.4rem 0 0.8rem">Only the sessions this game mode
+      emits are sent to the server; the rest are kept in the file but greyed out.</p>
+    <div class="table-wrap">
+      <table class="sessions">
+        <thead>
+          <tr><th>Session</th><th>Length&nbsp;(s)</th><th>Laps</th><th>Hour</th>
+              <th>Min</th><th>Time&nbsp;×</th><th>Box&nbsp;wait</th><th>Overtime</th>
+              <th>Timed</th></tr>
+        </thead>
+        <tbody>
+          {% for key in session_keys %}
+            {{ session_row(key, get(cfg, "Sessions." ~ key, {}) or {}, key in emitted_sessions) }}
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <p class="hint">A race with <em>Timed</em> unchecked uses <em>Laps</em> instead of
+      <em>Length</em>.</p>
+  </section>
   {% endif %}
 </div>

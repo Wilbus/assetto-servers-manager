@@ -1,0 +1,98 @@
+{# Shared building blocks. Import with:
+     {% from "components/ui.html" import icon, action, status_pill %} #}
+
+{% macro icon(name, cls="") -%}
+<svg class="icon {{ cls }}" aria-hidden="true"><use href="{{ asset('icons.svg') }}#{{ name }}"></use></svg>
+{%- endmacro %}
+
+{% macro spinner() -%}<span class="spinner" aria-hidden="true"></span>{%- endmacro %}
+
+{# A POST button that works with or without JavaScript. With HTMX the response
+   replaces `target`; without it the browser follows the redirect. #}
+{% macro action(url, label, icon_name, target, kind="", testid="", confirm=None,
+                confirm_label="Confirm", confirm_title=None, needs_saved=False) -%}
+<form method="post" action="{{ url }}" hx-post="{{ url }}" hx-target="{{ target }}"
+      hx-swap="outerHTML" hx-disabled-elt="find button"
+      {% if confirm %}hx-confirm="{{ confirm }}" data-confirm-label="{{ confirm_label }}"
+        {% if confirm_title %}data-confirm-title="{{ confirm_title }}"{% endif %}{% endif %}>
+  <button type="submit" class="btn btn-sm {{ kind }}" data-testid="{{ testid }}"
+          {% if needs_saved %}data-needs-saved{% endif %}>
+    {{ icon(icon_name) }}{{ spinner() }}<span>{{ label }}</span></button>
+</form>
+{%- endmacro %}
+
+{% macro status_pill(row) -%}
+{% if row.status %}
+  <span class="pill pill-{{ row.status.badge }}" data-testid="state">
+    {{- row.status.badge -}}
+    {%- if row.status.exit_code and not row.running %} ({{ row.status.exit_code }}){% endif -%}
+  </span>
+{% else %}
+  <span class="pill pill-failed" data-testid="state" title="{{ row.error }}">docker error</span>
+{% endif %}
+{%- endmacro %}
+
+{% macro toast(message, kind="success") -%}
+<div class="toast toast-{{ kind }}" role="{{ 'alert' if kind == 'error' else 'status' }}"
+     data-kind="{{ kind }}" data-testid="toast" x-data="toast" x-show="open"
+     x-transition:leave="toast-leave" x-transition:leave-end="toast-leave-end">
+  {{ icon('alert' if kind == 'error' else 'info' if kind == 'info' else 'check') }}
+  <div class="message">{{ message }}</div>
+  <button type="button" class="btn btn-ghost btn-sm close" @click="close()"
+          aria-label="Dismiss">{{ icon('x') }}</button>
+</div>
+{%- endmacro %}
+
+{# One scalar config field, rendered from the adapter's Field description. #}
+{% macro field(field, value) -%}
+{% if field.kind == "bool" %}
+  <div class="field check">
+    <input type="checkbox" id="{{ field.path }}" name="{{ field.path }}"
+           {% if value %}checked{% endif %}>
+    <label for="{{ field.path }}">{{ field.label }}</label>
+    {% if field.help %}<p class="hint">{{ field.help }}</p>{% endif %}
+  </div>
+{% else %}
+  <div class="field">
+    <label for="{{ field.path }}">{{ field.label }}</label>
+    {% if field.kind == "select" %}
+      <select id="{{ field.path }}" name="{{ field.path }}"
+              {% for attr, attr_value in (field.hx or {}).items() %}{{ attr }}="{{ attr_value }}" {% endfor %}>
+        {% for opt_value, opt_label in field.options %}
+          <option value="{{ opt_value }}" {% if value == opt_value %}selected{% endif %}>{{ opt_label }}</option>
+        {% endfor %}
+      </select>
+    {% elif field.kind == "int" %}
+      <input type="number" id="{{ field.path }}" name="{{ field.path }}"
+             value="{{ value if value is not none else '' }}"
+             {% if field.minimum is not none %}min="{{ field.minimum }}"{% endif %}
+             {% if field.maximum is not none %}max="{{ field.maximum }}"{% endif %}>
+    {% else %}
+      <input type="{{ 'password' if field.kind == 'password' else 'text' }}"
+             id="{{ field.path }}" name="{{ field.path }}"
+             value="{{ value if value is not none else '' }}" autocomplete="off">
+    {% endif %}
+    {% if field.help %}<p class="hint">{{ field.help }}</p>{% endif %}
+  </div>
+{% endif %}
+{%- endmacro %}
+
+{# One racing session's row in the sessions table. Inactive sessions are kept in
+   the file but not sent to the server, so their inputs are disabled. #}
+{% macro session_row(key, s, active) -%}
+{% set off = "" if active else "disabled" %}
+<tr class="{{ '' if active else 'inactive' }}" data-session="{{ key }}">
+  <th scope="row">{{ s.get("Name", key) }}</th>
+  {% for name, default, extra in [("Length", 0, ""), ("Duration", 0, ""),
+                                  ("Hour", 12, 'min="0" max="23"'),
+                                  ("Minute", 0, 'min="0" max="59"'),
+                                  ("TimeMultiplier", 1, 'min="0"'),
+                                  ("MaxWaitToBox", 10, ""),
+                                  ("OvertimeWaitingNextSession", 10, "")] %}
+    <td><input type="number" name="Sessions.{{ key }}.{{ name }}"
+               value="{{ s.get(name, default) }}" {{ extra|safe }} {{ off }}></td>
+  {% endfor %}
+  <td><input type="checkbox" name="Sessions.{{ key }}.forceTimeDuration"
+             {% if s.get('forceTimeDuration', True) %}checked{% endif %} {{ off }}></td>
+</tr>
+{%- endmacro %}

@@ -1,142 +1,134 @@
 {% extends "base.html" %}
-{% block title %}{{ instance.name }} — edit{% endblock %}
+{% from "components/ui.html" import icon, spinner %}
+{% block title %}{{ instance.name }}{% endblock %}
 {% block content %}
-
-<div class="page-head">
-  <div>
-    <h1>{{ instance.name }}</h1>
-    <p class="muted mono">{{ instance.id }}</p>
-  </div>
-  <div class="actions">
-    <a class="button" href="/instances/{{ instance.id }}/logs">Logs</a>
-    <a class="button" href="/">Back</a>
-  </div>
-</div>
-
-{% if saved %}<p class="ok">Saved. Restart the server to apply.</p>{% endif %}
-{% if notice %}<p class="warn">{{ notice }}</p>{% endif %}
-
-{% if not installed %}
-  <p class="error">
-    {{ instance.adapter.executable }} was not found in <code>{{ game_dir }}</code>.
-    Car and track lists cannot be shown until the game is installed —
-    <a href="/steam">install it</a> first.
-  </p>
-{% endif %}
-
-{% if errors %}
-  <div class="card errors">
-    {% if rejected %}
-      <p><strong>Not saved.</strong> Fix these first:</p>
-    {% else %}
-      <p><strong>This server will not start.</strong> Fix these first:</p>
-    {% endif %}
-    <ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul>
-  </div>
-{% endif %}
-
-<form class="form" id="edit-form" method="post"
-       action="/instances/{{ instance.id }}/edit">
-  <input type="hidden" name="cars_present" value="1">
-
-  <div class="card">
-    <h2>Instance</h2>
-    <label for="display_name">Display name</label>
-    <input id="display_name" name="display_name" value="{{ instance.name }}">
+<div id="edit-page">
+  <div class="page-head">
+    <div>
+      <a class="back-link" href="/">{{ icon('back') }} Servers</a>
+      <h1>{{ instance.name }}</h1>
+      <p class="subtitle mono">{{ instance.id }} · {{ instance.adapter.display_name }}</p>
+    </div>
+    <div class="actions">
+      <a class="btn" href="/instances/{{ instance.id }}/logs">{{ icon('terminal') }}<span>Logs</span></a>
+    </div>
   </div>
 
-  {# Everything below the instance name depends on the game mode or the selected
-     track, so it lives in a fragment that HTMX re-renders in place. #}
-  {% include "edit_mode_fragment.html" %}
+  {# Live status and controls, refreshed out of band like the cards on the list. #}
+  <div class="page-status">
+    {% with row = row %}{% include "_status.html" %}{% endwith %}
+  </div>
+  <div hx-get="/instances/{{ instance.id }}/status" hx-swap="none"
+       hx-trigger="every 5s [document.visibilityState === 'visible' && !document.querySelector('.htmx-request')]"></div>
 
-  <div class="card">
-    <h2>Cars <span class="muted" id="car-count"></span></h2>
-    {% if not cars %}
-      <p class="muted">No car list available — the game is not installed in this
-        instance's library.</p>
-    {% else %}
-      <div class="car-tools">
-        <input type="search" id="car-filter" placeholder="Filter cars…"
-               autocomplete="off">
-        <button type="button" class="link" data-select="all">Select all</button>
-        <button type="button" class="link" data-select="none">Select none</button>
+  {% if not installed %}
+    <div class="alert alert-error" role="alert">{{ icon('alert') }}
+      <p>{{ instance.adapter.executable }} was not found in <code>{{ game_dir }}</code>.
+        Car and track lists cannot be shown until the game is installed —
+        <a href="/steam">install it</a> first.</p></div>
+  {% endif %}
+
+  {% if errors %}
+    <div class="alert alert-error" role="alert" data-testid="errors">{{ icon('alert') }}
+      <div>
+        {% if rejected %}
+          <p><strong>Not saved.</strong> Fix these first:</p>
+        {% else %}
+          <p><strong>This server will not start.</strong> Fix these first:</p>
+        {% endif %}
+        <ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul>
       </div>
-      <table class="cars">
-        <thead>
-          <tr><th></th><th>Car</th><th>PI</th><th>Ballast</th><th>Restrictor</th></tr>
-        </thead>
-        <tbody id="car-body">
-          {% for car in cars %}
-            {% set state = car_state.get(car.name, {}) %}
-            <tr data-name="{{ car.display_name|lower }}">
-              <td><input type="checkbox" name="cars" value="{{ car.name }}"
-                         {% if state.get("is_selected") %}checked{% endif %}>
-                {# Tells apply_form to flag a newly added entry as modded. #}
-                {% if car.is_mod %}
-                  <input type="hidden" name="mod.{{ car.name }}" value="1">
-                {% endif %}</td>
-              <td>{{ car.display_name }}
-                {% if car.is_mod %}<span class="badge">mod</span>{% endif %}
-                <br><span class="muted mono">{{ car.name }}</span></td>
-              <td class="mono">{{ '%.1f'|format(car.performance_indicator) }}</td>
-              <td><input type="number" step="1" name="ballast.{{ car.name }}"
-                         value="{{ state.get('ballast', 0)|int }}"></td>
-              <td><input type="number" step="0.01" name="restrictor.{{ car.name }}"
-                         value="{{ state.get('restrictor', 0) }}"></td>
-            </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    {% endif %}
-  </div>
+    </div>
+  {% endif %}
 
-  <div class="sticky-actions">
-    <button type="submit" class="primary">Save</button>
-    <a class="button" href="/instances/{{ instance.id }}/preview" target="_blank">
-      Preview generated config</a>
-    {% if status and status.running %}
-      <span class="muted">Running — restart to apply.</span>
-    {% endif %}
-  </div>
-</form>
+  {% if needs_recreate %}
+    <div class="alert alert-warn">{{ icon('info') }}
+      <p>The container will be recreated on the next Restart rather than simply
+        restarted, because its ports or mounts no longer match this config.</p></div>
+  {% endif %}
 
-<script>
-// Car filter and bulk select. Kept inline: it is the only client-side behaviour
-// on this page and it must work without a build step.
-(function () {
-  const filter = document.getElementById('car-filter');
-  const body = document.getElementById('car-body');
-  if (!body) return;
-  const rows = Array.from(body.rows);
-  const count = document.getElementById('car-count');
+  <form id="edit-form" method="post" action="/instances/{{ instance.id }}/edit"
+        hx-post="/instances/{{ instance.id }}/edit" hx-target="#edit-page"
+        hx-select="#edit-page" hx-swap="outerHTML" hx-disabled-elt="find button[type=submit]"
+        x-data="dirtyForm({{ 'true' if rejected else 'false' }})"
+        :data-dirty="dirty ? '' : false" @input="mark()" @change="mark()">
+    <input type="hidden" name="cars_present" value="1">
 
-  function updateCount() {
-    const n = rows.filter(r => r.querySelector('input[name=cars]').checked).length;
-    count.textContent = '(' + n + ' of ' + rows.length + ' selected)';
-  }
-  function visible() {
-    return rows.filter(r => r.style.display !== 'none');
-  }
+    <section class="card">
+      <h2>Instance</h2>
+      <div class="form-grid">
+        <div class="field">
+          <label for="display_name">Display name</label>
+          <input id="display_name" name="display_name" value="{{ instance.name }}">
+        </div>
+      </div>
+    </section>
 
-  filter && filter.addEventListener('input', function () {
-    const q = filter.value.toLowerCase().trim();
-    rows.forEach(r => {
-      r.style.display = !q || r.dataset.name.includes(q) ? '' : 'none';
-    });
-  });
+    {% include "edit_mode_fragment.html" %}
 
-  document.querySelectorAll('[data-select]').forEach(btn => {
-    btn.addEventListener('click', function () {
-      // Acts on what is currently filtered, which is the useful behaviour when
-      // picking e.g. every GT3.
-      const on = btn.dataset.select === 'all';
-      visible().forEach(r => { r.querySelector('input[name=cars]').checked = on; });
-      updateCount();
-    });
-  });
+    <section class="card" x-data="carTable" data-testid="cars">
+      <div class="card-head">
+        <h2>Cars</h2>
+        <span class="muted small" data-testid="car-count" x-text="summary"></span>
+      </div>
+      {% if not cars %}
+        <p class="muted">No car list available — the game is not installed in this
+          instance's library.</p>
+      {% else %}
+        <div class="toolbar">
+          <div class="search">
+            {{ icon('search') }}
+            <input type="search" placeholder="Filter cars…" autocomplete="off"
+                   aria-label="Filter cars" data-testid="car-filter"
+                   x-model="query" @input.stop="filter()" @change.stop>
+          </div>
+          <button type="button" class="btn btn-sm" @click="setVisible(true)"
+                  data-testid="select-all">Select shown</button>
+          <button type="button" class="btn btn-sm" @click="setVisible(false)"
+                  data-testid="select-none">Clear shown</button>
+          <label class="inline small"><input type="checkbox" x-model="selectedOnly"
+                 @change.stop="filter()" data-testid="selected-only"> Selected only</label>
+        </div>
+        <div class="table-wrap tall">
+          <table class="cars">
+            <thead>
+              <tr><th style="width: 2.5rem"></th><th>Car</th><th>PI</th><th>Ballast</th><th>Restrictor</th></tr>
+            </thead>
+            <tbody x-ref="body" @change="count()">
+              {% for car in cars %}
+                {% set state = car_state.get(car.name, {}) %}
+                <tr data-name="{{ (car.display_name ~ ' ' ~ car.name)|lower }}" data-car="{{ car.name }}">
+                  <td><input type="checkbox" name="cars" value="{{ car.name }}"
+                             aria-label="Select {{ car.display_name }}"
+                             {% if state.get("is_selected") %}checked{% endif %}>
+                    {# Tells apply_form to flag a newly added entry as modded. #}
+                    {% if car.is_mod %}<input type="hidden" name="mod.{{ car.name }}" value="1">{% endif %}</td>
+                  <td><span class="car-name">{{ car.display_name }}</span>
+                    {% if car.is_mod %}<span class="tag">mod</span>{% endif %}
+                    <span class="car-id">{{ car.name }}</span></td>
+                  <td class="mono">{{ '%.1f'|format(car.performance_indicator) }}</td>
+                  <td><input type="number" step="1" name="ballast.{{ car.name }}"
+                             value="{{ state.get('ballast', 0)|int }}"></td>
+                  <td><input type="number" step="0.01" name="restrictor.{{ car.name }}"
+                             value="{{ state.get('restrictor', 0) }}"></td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      {% endif %}
+    </section>
 
-  body.addEventListener('change', updateCount);
-  updateCount();
-})();
-</script>
+    <div class="sticky-actions">
+      <button type="submit" class="btn btn-primary" data-testid="save">
+        {{ icon('save') }}{{ spinner() }}<span>Save</span></button>
+      <a class="btn" href="/instances/{{ instance.id }}/preview" target="_blank"
+         data-testid="preview">{{ icon('eye') }}<span>Preview generated config</span></a>
+      <span class="dirty-flag" x-show="dirty" x-cloak data-testid="dirty">Unsaved changes — save before Start or Restart</span>
+      {% if row.running %}
+        <span class="muted small" style="margin-left: auto">Running — restart to apply a save.</span>
+      {% endif %}
+    </div>
+  </form>
+</div>
 {% endblock %}

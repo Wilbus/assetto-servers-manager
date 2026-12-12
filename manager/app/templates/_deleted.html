@@ -1,0 +1,4 @@
+{# The deleted card is replaced by nothing; the last one leaves the empty state. #}
+{% if not remaining %}
+<div id="instances" hx-swap-oob="true">{% include "_empty.html" %}</div>
+{% endif %}

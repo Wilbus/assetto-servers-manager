@@ -1,0 +1,6 @@
+{
+  "events": [
+    {"track": "Brands Hatch", "layout": "GP", "event_name": "GP Race", "track_length": 3916, "max_pit_slot": 32, "spawns": [], "is_rolling_start_allowed": true},
+    {"track": "Circuit Of The Americas", "layout": "GP", "event_name": "GP Race", "track_length": 5515, "max_pit_slot": 34, "spawns": [], "is_rolling_start_allowed": true}
+  ]
+}

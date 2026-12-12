@@ -1,0 +1,531 @@
+"""Instance routes end to end, in-process: auth, create, the edit form and its
+validation, the mode fragment, lifecycle actions, live status and player counts.
+
+Runs against the fixture game install (tests/fixtures/game), an in-memory Docker
+and a stub game server, so it needs neither the real game nor a daemon.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+import acevo_args
+from app.games import get_adapter
+from helpers import edit_form, unescaped
+
+HX = {"HX-Request": "true"}
+ADAPTER = get_adapter("acevo")
+
+
+def toasts(response) -> list[dict]:
+    trigger = response.headers.get("HX-Trigger")
+    return json.loads(trigger)["toast"]["items"] if trigger else []
+
+
+@pytest.fixture
+def created(client, services):
+    """An instance made through the real create route."""
+    r = client.post("/instances/new", data={"name": "COTA Practice", "game": "acevo",
+                                            "steam_library": ""})
+    assert r.status_code == 303, r.status_code
+    return services.store.get(r.headers["location"].split("/")[2])
+
+
+@pytest.fixture
+def cota(services, created):
+    game_dir = services.store.game_dir(created)
+    return next(e for e in ADAPTER.events_for(game_dir, "GameModeType_PRACTICE")
+                if e["track"] == "Circuit Of The Americas")
+
+
+@pytest.fixture
+def form(cota):
+    return edit_form(ADAPTER, cota)
+
+
+# -- auth ----------------------------------------------------------------------- #
+
+
+def test_anonymous_is_sent_to_login(anon) -> None:
+    r = anon.get("/")
+    assert r.status_code == 307 and r.headers["location"] == "/login"
+
+
+def test_anonymous_htmx_request_is_told_to_redirect(anon) -> None:
+    r = anon.get("/instances/status", headers=HX)
+    assert r.status_code == 401 and r.headers["HX-Redirect"] == "/login"
+
+
+def test_wrong_password_is_rejected(anon) -> None:
+    r = anon.post("/login", data={"password": "wrong"})
+    assert r.status_code == 200 and "Incorrect password" in r.text
+    assert "acevo_session" not in r.cookies
+
+
+def test_login_and_logout(anon) -> None:
+    assert anon.post("/login", data={"password": "hunter2"}).status_code == 303
+    assert anon.get("/").status_code == 200
+    anon.post("/logout")
+    assert anon.get("/").status_code == 307
+
+
+def test_login_page_redirects_when_signed_in(client) -> None:
+    assert client.get("/login").status_code == 303
+
+
+def test_healthz_is_public(anon) -> None:
+    assert anon.get("/healthz").text == "ok"
+
+
+# -- create --------------------------------------------------------------------- #
+
+
+def test_create_slugifies_and_seeds(client, services, created) -> None:
+    assert created.id == "cota-practice"
+    cfg = services.store.load_config(created)
+    assert len(cfg["Event"]["Cars"]) > 50
+    assert cfg["Server"]["AdminPassword"] == ""
+
+
+def test_create_lands_on_edit_with_a_toast(client) -> None:
+    r = client.post("/instances/new", data={"name": "Fresh", "game": "acevo"})
+    page = client.get(r.headers["location"])
+    assert "Created Fresh" in page.text
+    # The flash is shown once, not on every later page.
+    assert "Created Fresh" not in client.get("/").text
+
+
+def test_create_with_unknown_game_shows_the_form_again(client) -> None:
+    r = client.post("/instances/new", data={"name": "X", "game": "nope"})
+    assert r.status_code == 200 and "unknown game" in r.text
+
+
+def test_same_name_gets_a_distinct_id(client, services) -> None:
+    for _ in range(2):
+        client.post("/instances/new", data={"name": "Twin", "game": "acevo"})
+    assert sorted(i.id for i in services.store.list()) == ["twin", "twin-2"]
+
+
+def test_long_names_keep_ids_within_the_limit(client, services) -> None:
+    for _ in range(2):
+        client.post("/instances/new", data={"name": "x" * 60, "game": "acevo"})
+    ids = sorted(i.id for i in services.store.list())
+    assert len(ids) == 2 and all(len(i) <= 40 for i in ids), ids
+
+
+# -- the edit page -------------------------------------------------------------- #
+
+
+def test_edit_form_renders_the_catalog(client, created) -> None:
+    r = client.get(f"/instances/{created.id}/edit")
+    assert r.status_code == 200
+    assert "Abarth 695 Biposto" in r.text
+    assert "Circuit Of The Americas" in r.text
+    assert r.text.count('class="inactive"') == 3  # practice greys out the rest
+
+
+def test_unknown_instance_is_a_404_page(client) -> None:
+    r = client.get("/instances/does-not-exist/edit")
+    assert r.status_code == 404 and "No such instance" in r.text
+
+
+def test_unknown_instance_over_htmx_is_a_404_toast(client) -> None:
+    r = client.post("/instances/does-not-exist/start", headers=HX)
+    assert r.status_code == 404 and r.headers["HX-Reswap"] == "none"
+    assert toasts(r)[0]["kind"] == "error"
+
+
+def test_path_traversal_is_not_an_instance(client) -> None:
+    assert client.get("/instances/..%2F..%2Fetc/edit").status_code == 404
+
+
+def test_valid_save_persists(client, services, created, form) -> None:
+    r = client.post(f"/instances/{created.id}/edit", data=form)
+    assert r.status_code == 200
+    assert "Saved." in r.text and "Not saved" not in r.text
+
+    cfg = services.store.load_config(created)
+    assert cfg["Server"]["ServerName"] == "COTA for the poors"
+    selected = [c["name"] for c in cfg["Event"]["Cars"] if c["is_selected"]]
+    assert selected == ["preset_695b_mech_1", "preset_gtam_mech_1"]
+    car = next(c for c in cfg["Event"]["Cars"] if c["name"] == "preset_695b_mech_1")
+    assert car["ballast"] == 25.0
+    assert car["IsSelected"] is True and car["Ballast"] == 25.0
+    unselected = next(c for c in cfg["Event"]["Cars"]
+                      if c["name"] == "preset_75t_mech_1")
+    assert unselected["IsSelected"] is False
+
+
+def test_save_over_htmx_toasts(client, created, form) -> None:
+    r = client.post(f"/instances/{created.id}/edit", data=form, headers=HX)
+    assert toasts(r) == [{"message": "Saved. Restart the server to apply.",
+                          "kind": "success"}]
+
+
+def test_save_renames_the_instance(client, services, created, form) -> None:
+    client.post(f"/instances/{created.id}/edit",
+                data=dict(form, display_name="Renamed"))
+    assert services.store.get(created.id).name == "Renamed"
+
+
+def test_saved_config_encodes(client, services, created, form) -> None:
+    client.post(f"/instances/{created.id}/edit", data=form)
+    cfg = services.store.load_config(created)
+    assert len(acevo_args.build_launch_args(cfg)) == 4
+    season = acevo_args.build_season_definition(cfg)
+    assert season["event"]["track"] == "Circuit Of The Americas"
+    r = client.get(f"/instances/{created.id}/preview")
+    assert "-serverconfig" in r.text and "-seasondefinition" in r.text
+
+
+@pytest.mark.parametrize("overrides, message", [
+    ({"Server.ServerName": "", "cars": []}, "Server name must not be empty"),
+    ({"cars": []}, "At least one car must be selected"),
+    ({"Server.TcpPort": "80"}, "between 1024 and 65535"),
+    ({"Server.MaxPlayers": "99"}, "pit slots"),
+    ({"Server.MaxPlayers": "lots"}, "Invalid value"),
+])
+def test_invalid_saves_are_rejected_and_not_persisted(
+        client, services, created, form, overrides, message) -> None:
+    before = services.store.load_config(created)
+    r = client.post(f"/instances/{created.id}/edit", data=dict(form, **overrides))
+    assert r.status_code == 200
+    assert "Not saved" in r.text and message in r.text
+    assert services.store.load_config(created) == before
+
+
+def test_rejected_save_keeps_what_was_typed(client, created, form) -> None:
+    r = client.post(f"/instances/{created.id}/edit",
+                    data=dict(form, **{"Server.ServerName": "", "cars": [],
+                                       "Server.TcpPort": "9888"}))
+    assert 'name="Server.TcpPort"\n             value="9888"' in r.text
+
+
+def test_rejected_save_over_htmx_scrolls_to_the_errors(client, created, form) -> None:
+    r = client.post(f"/instances/{created.id}/edit", headers=HX,
+                    data=dict(form, **{"cars": []}))
+    assert r.headers["HX-Reswap"] == "outerHTML show:window:top"
+    assert toasts(r)[0]["kind"] == "error"
+
+
+def test_race_weekend_emits_all_four_sessions(client, services, created, form) -> None:
+    weekend = _weekend(services, created, form)
+    r = client.post(f"/instances/{created.id}/edit", data=weekend)
+    assert "Saved." in r.text and "Not saved" not in r.text
+    season = acevo_args.build_season_definition(services.store.load_config(created))
+    assert sorted({k.split("_")[0] for k in season["game_config"]}) == [
+        "practice", "qualify", "race", "warmup"]
+    assert "Race" in season["event"]["event_name"]
+
+
+def test_practice_track_is_rejected_in_race_weekend(client, services, created,
+                                                    form, cota) -> None:
+    weekend = _weekend(services, created, form)
+    weekend["Event.SelectedTrackValue"] = ADAPTER.track_value(cota)
+    r = client.post(f"/instances/{created.id}/edit", data=weekend)
+    assert "not in this build" in r.text
+
+
+def _weekend(services, instance, form) -> dict:
+    weekend = dict(form)
+    weekend["Event.SelectedSessionTypeValue"] = "GameModeType_RACE_WEEKEND"
+    events = ADAPTER.events_for(services.store.game_dir(instance),
+                                "GameModeType_RACE_WEEKEND")
+    rw_cota = next(e for e in events if e["track"] == "Circuit Of The Americas")
+    weekend["Event.SelectedTrackValue"] = ADAPTER.track_value(rw_cota)
+    for key in ("QualifyingSession", "WarmupSession", "RaceSession"):
+        for name, value in (("Length", "600"), ("Hour", "14"), ("Minute", "0"),
+                            ("TimeMultiplier", "1"), ("MaxWaitToBox", "10"),
+                            ("OvertimeWaitingNextSession", "10"),
+                            ("forceTimeDuration", "on")):
+            weekend[f"Sessions.{key}.{name}"] = value
+    return weekend
+
+
+# -- the mode fragment and freeroam ---------------------------------------------- #
+
+
+def test_fragment_offers_freeroam_tracks_and_section(client, created) -> None:
+    r = client.get(f"/instances/{created.id}/edit/mode-fragment",
+                   params={"cars_present": "1",
+                           "Event.SelectedSessionTypeValue": "GameModeType_FREEROAM"})
+    assert "Adenau" in r.text and "Müllenbach" in r.text
+    assert "Traffic quantity" in r.text and "freeroam_present" in r.text
+    assert 'class="sessions"' not in r.text
+
+
+def test_fragment_keeps_in_flight_edits(client, created, cota) -> None:
+    r = client.get(f"/instances/{created.id}/edit/mode-fragment",
+                   params={"cars_present": "1",
+                           "Event.SelectedSessionTypeValue": "GameModeType_PRACTICE",
+                           "Event.SelectedTrackValue": ADAPTER.track_value(cota),
+                           "Sessions.PracticeSession.Length": "1234"})
+    assert 'class="sessions"' in r.text and "freeroam_present" not in r.text
+    assert f'value="{ADAPTER.track_value(cota)}" selected' in r.text
+    assert 'name="Sessions.PracticeSession.Length"\n               value="1234"' in r.text
+
+
+def test_fragment_without_the_form_falls_back_to_saved(client, created) -> None:
+    r = client.get(f"/instances/{created.id}/edit/mode-fragment")
+    assert 'value="GameModeType_PRACTICE" selected' in r.text
+
+
+def test_freeroam_round_trip(client, services, created, form) -> None:
+    S = "Sessions.FreeroamSession."
+    # As a config saved before the mode existed.
+    old = services.store.load_config(created)
+    old["Sessions"].pop("FreeroamSession", None)
+    services.store.save_config(created, old)
+
+    # Step one of the switch: the mode changes but the track is still COTA.
+    switch = dict(form, **{"Event.SelectedSessionTypeValue": "GameModeType_FREEROAM"})
+    r = client.post(f"/instances/{created.id}/edit", data=switch)
+    assert "not in this build" in r.text
+    assert "Traffic quantity" in r.text and "Adenau" in r.text
+    assert 'class="sessions"' not in r.text
+    assert "Could not build" not in r.text and "valid traffic" not in r.text
+
+    fr_events = ADAPTER.events_for(services.store.game_dir(created),
+                                   "GameModeType_FREEROAM")
+    fr = dict(switch, **{
+        "freeroam_present": "1",
+        "Event.SelectedTrackValue": ADAPTER.track_value(fr_events[0]),
+        S + "Hour": "9", S + "Minute": "30", S + "TimeMultiplier": "2",
+        S + "SelectedTrafficModeValue": "FreeRoamTrafficMode_Realistic",
+        S + "SelectedTrafficQuantityValue": "FreeRoamTrafficQuantity_High",
+        S + "EnableTrafficCollisions": "on",
+        S + "SelectedSpawnValue": "Adenau"})
+    r = client.post(f"/instances/{created.id}/edit", data=fr)
+    assert "Saved." in r.text and "Not saved" not in r.text
+    preview = client.get(f"/instances/{created.id}/preview").text
+    assert '"freeroam_spawn_park": 2' in preview
+    assert '"hour": 9' in preview and "FreeRoamTrafficQuantity_High" in preview
+    assert '"freeroam_enable_traffic_collisions": true' in preview
+
+    r = client.post(f"/instances/{created.id}/edit",
+                    data=dict(fr, **{S + "SelectedSpawnValue": "Atlantis"}))
+    assert "Atlantis" in r.text and "Not saved" in r.text
+    r = client.post(f"/instances/{created.id}/edit",
+                    data=dict(fr, **{S + "SelectedTrafficQuantityValue": "Lots"}))
+    assert "valid traffic quantity" in r.text
+
+    def free():
+        return services.store.load_config(created)["Sessions"]["FreeroamSession"]
+
+    off = {k: v for k, v in fr.items() if k != S + "EnableTrafficCollisions"}
+    client.post(f"/instances/{created.id}/edit", data=off)
+    assert free()["EnableTrafficCollisions"] is False
+    client.post(f"/instances/{created.id}/edit", data=fr)
+
+    r = client.post(f"/instances/{created.id}/edit", data=form)
+    assert "Saved." in r.text
+    assert free()["EnableTrafficCollisions"] is True
+    assert free()["SelectedSpawnValue"] == "Adenau" and not free()["IsVisible"]
+
+
+# -- ports ---------------------------------------------------------------------- #
+
+
+def test_port_conflicts_between_instances(services, new_instance) -> None:
+    first = new_instance("First", port=9750)
+    second = new_instance("Second", port=9760)
+    cfg = services.store.load_config(second)
+    cfg["Server"].update(TcpPort=9750, UdpPort=9750)
+    conflicts = services.store.port_conflicts(second, cfg)
+    assert conflicts and any(first.name in c for c in conflicts)
+    cfg["Server"].update(TcpPort=9751, UdpPort=9751)
+    assert services.store.port_conflicts(second, cfg) == []
+
+
+def test_ports_dedupe_by_number_and_protocol() -> None:
+    specs = ADAPTER.ports({"Server": {"TcpPort": 9750, "UdpPort": 9750,
+                                      "HttpPort": 8750}})
+    assert sorted(s.key for s in specs) == ["8750/tcp", "9750/tcp", "9750/udp"]
+
+
+def test_edit_page_shows_a_port_conflict_before_any_save(client, new_instance) -> None:
+    new_instance("First", port=9750)
+    second = new_instance("Second", port=9750)
+    page = unescaped(client.get(f"/instances/{second.id}/edit"))
+    assert "This server will not start" in page and "already used by 'First'" in page
+
+
+# -- lifecycle ------------------------------------------------------------------ #
+
+
+def test_start_stop_restart(client, docker, new_instance) -> None:
+    instance = new_instance()
+    r = client.post(f"/instances/{instance.id}/start", headers=HX)
+    assert r.status_code == 200
+    assert f'id="status-{instance.id}"' in r.text and 'data-testid="stop"' in r.text
+    assert toasts(r) == [{"message": f"Started {instance.name}.", "kind": "success"}]
+    # start() creates the container itself; the route must not create it twice.
+    assert [c for c in docker.calls if c[0] == "create"] == [("create", instance.id)]
+
+    r = client.post(f"/instances/{instance.id}/restart", headers=HX)
+    assert toasts(r)[0]["message"] == f"Restarted {instance.name}."
+    r = client.post(f"/instances/{instance.id}/stop", headers=HX)
+    assert 'data-testid="start"' in r.text
+    assert docker.status(instance).state == "exited"
+
+
+def test_start_without_htmx_redirects_home_with_a_flash(client, new_instance) -> None:
+    instance = new_instance()
+    r = client.post(f"/instances/{instance.id}/start")
+    assert r.status_code == 303 and r.headers["location"] == "/"
+    assert f"Started {instance.name}." in client.get("/").text
+
+
+def test_tampered_flash_is_ignored(client) -> None:
+    client.cookies.set("acevo_flash", "not-a-signed-value")
+    assert client.get("/").status_code == 200
+
+
+def test_refused_start_shows_the_reason_on_the_edit_page(
+        client, docker, new_instance) -> None:
+    """The bug this fixes: a start refused for a port clash bounced to an edit
+    page that only ran the adapter's own checks, so it showed no reason."""
+    new_instance("First", port=9750)
+    second = new_instance("Second", port=9750)
+    r = client.post(f"/instances/{second.id}/start", headers=HX)
+    assert r.headers["HX-Redirect"] == f"/instances/{second.id}/edit"
+    page = unescaped(client.get(f"/instances/{second.id}/edit"))
+    assert "cannot start until the problems below are fixed" in page
+    assert "already used by 'First'" in page
+    assert not docker.calls
+
+
+def test_start_refused_when_docker_holds_the_port(client, docker, new_instance) -> None:
+    instance = new_instance(port=9700)
+    docker.taken_ports["9700/udp"] = "jenkins"
+    client.post(f"/instances/{instance.id}/start")
+    page = unescaped(client.get(f"/instances/{instance.id}/edit"))
+    assert "already published by container 'jenkins'" in page
+
+
+def test_restart_is_refused_like_start(client, docker, new_instance) -> None:
+    instance = new_instance()
+    docker.set_state(instance, "running")
+    docker.taken_ports["9700/udp"] = "jenkins"
+    r = client.post(f"/instances/{instance.id}/restart", headers=HX)
+    assert r.headers["HX-Redirect"].endswith("/edit")
+    assert ("restart", instance.id) not in docker.calls
+
+
+def test_docker_failure_is_a_toast_with_the_real_state(client, docker,
+                                                       new_instance) -> None:
+    instance = new_instance()
+    docker.fail_next["start"] = "port is already allocated"
+    r = client.post(f"/instances/{instance.id}/start", headers=HX)
+    assert r.status_code == 200
+    assert toasts(r) == [{"message": "port is already allocated", "kind": "error"}]
+    assert 'data-testid="start"' in r.text  # still stopped, and says so
+
+
+def test_delete(client, services, docker, new_instance) -> None:
+    keep, doomed = new_instance("Keep", port=9700), new_instance("Doomed", port=9800)
+    docker.set_state(doomed, "running")
+    r = client.post(f"/instances/{doomed.id}/delete", headers=HX)
+    assert r.status_code == 200 and 'id="instances"' not in r.text
+    assert not services.store.dir_for(doomed.id).exists()
+    assert ("remove", doomed.id) in docker.calls
+    assert services.store.game_dir(keep).joinpath("AssettoCorsaEVOServer.exe").is_file()
+
+    r = client.post(f"/instances/{keep.id}/delete", headers=HX)
+    assert 'id="instances" hx-swap-oob="true"' in r.text and "No servers yet" in r.text
+
+
+def test_delete_survives_an_unreachable_daemon(client, services, docker,
+                                                new_instance) -> None:
+    instance = new_instance()
+    docker.down = True
+    r = client.post(f"/instances/{instance.id}/delete")
+    assert r.status_code == 303 and not services.store.dir_for(instance.id).exists()
+
+
+def test_old_string_dispatched_action_is_gone(client, new_instance) -> None:
+    instance = new_instance()
+    assert client.post(f"/instances/{instance.id}/explode").status_code in (404, 405)
+
+
+# -- status and players ----------------------------------------------------------- #
+
+
+def test_status_poll_reports_players(client, services, docker, game_server,
+                                     new_instance) -> None:
+    instance = new_instance(http_port=game_server.port)
+    docker.set_state(instance, "running")
+    game_server.clients = 3
+    r = client.get("/instances/status", headers=HX)
+    assert f'id="status-{instance.id}"' in r.text and 'hx-swap-oob="true"' in r.text
+    assert "3 / 8" in r.text
+    game_server.clients = 5
+    assert "5 / 8" in client.get(f"/instances/{instance.id}/status").text
+
+
+def test_stopped_server_shows_no_count(client, docker, game_server, new_instance) -> None:
+    instance = new_instance(http_port=game_server.port)
+    docker.set_state(instance, "exited", exit_code=1)
+    r = client.get("/instances/status")
+    assert "—" in r.text and "failed (1)" in r.text
+
+
+def test_running_server_that_does_not_answer(client, docker, new_instance) -> None:
+    instance = new_instance(http_port=1)  # nothing listens on port 1
+    docker.set_state(instance, "running")
+    assert "? / 8" in client.get("/instances/status").text
+
+
+@pytest.mark.parametrize("body", [b"<html>not json</html>", b'{"clients": "3"}',
+                                  b'{"clients": -1}', b'{"clients": true}', b"[]"])
+def test_odd_status_answers_are_not_counts(game_server, body) -> None:
+    game_server.body = body
+    cfg = {"Server": {"HttpPort": game_server.port}}
+    assert ADAPTER.query_players("127.0.0.1", cfg, timeout=1) is None
+
+
+def test_list_page_shows_cards_and_polls(client, docker, game_server,
+                                         new_instance) -> None:
+    instance = new_instance("Bob's server", http_port=game_server.port)
+    docker.set_state(instance, "running")
+    game_server.clients = 2
+    r = client.get("/")
+    assert "Bob&#39;s server" in r.text and "2 / 8" in r.text
+    assert 'hx-get="/instances/status"' in r.text
+    # Confirmation text is plain attribute text, so a quote cannot break it.
+    assert 'hx-confirm="Delete Bob&#39;s server?' in r.text
+
+
+def test_docker_down_is_shown_not_fatal(client, docker, new_instance) -> None:
+    new_instance()
+    docker.down = True
+    r = client.get("/")
+    assert r.status_code == 200 and "docker error" in r.text
+
+
+def test_static_assets_are_versioned_and_cached(client) -> None:
+    page = client.get("/").text
+    url = page.split('href="/static/app.css?v=')[1].split('"')[0]
+    r = client.get(f"/static/app.css?v={url}")
+    assert r.status_code == 200 and "immutable" in r.headers["cache-control"]
+    assert client.get("/").headers["cache-control"] == "no-store"
+
+
+def test_saving_in_one_mode_keeps_another_modes_timed_race(client, services,
+                                                           created, form) -> None:
+    weekend = _weekend(services, created, form)
+    client.post(f"/instances/{created.id}/edit", data=weekend)
+
+    def race_timed() -> bool:
+        cfg = services.store.load_config(created)
+        return cfg["Sessions"]["RaceSession"]["forceTimeDuration"]
+
+    assert race_timed() is True
+    client.post(f"/instances/{created.id}/edit", data=form)  # practice: row greyed
+    assert race_timed() is True
+    off = {k: v for k, v in weekend.items()
+           if k != "Sessions.RaceSession.forceTimeDuration"}
+    client.post(f"/instances/{created.id}/edit", data=off)  # shown and unticked
+    assert race_timed() is False

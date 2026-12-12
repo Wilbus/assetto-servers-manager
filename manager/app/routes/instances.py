@@ -1,0 +1,194 @@
+"""The instance list, the edit form and the lifecycle actions."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+
+from fastapi import APIRouter, Depends, Form, Request
+from fastapi.responses import HTMLResponse, PlainTextResponse, Response
+
+from ..auth import requires_auth
+from ..docker_ctl import DockerError
+from ..games import DEFAULT_GAME, all_adapters, get_adapter
+from ..instances import Instance, InstanceError
+from ..services.instances import PreflightError
+from ..web import InstanceDep, Svc, Toast, is_htmx, redirect, render
+
+router = APIRouter(dependencies=[Depends(requires_auth)])
+
+
+def _multi(items) -> dict[str, list[str]]:
+    """A form or query string as name -> every value, which is what the adapters
+    read (a car table submits one `cars` value per ticked box)."""
+    form: dict[str, list[str]] = {}
+    for key, value in items:
+        if isinstance(value, str):  # skip file uploads
+            form.setdefault(key, []).append(value)
+    return form
+
+
+# -- list --------------------------------------------------------------------- #
+
+
+@router.get("/", response_class=HTMLResponse)
+def index(request: Request, services: Svc):
+    return render(request, "index.html", rows=services.instances.rows(),
+                  library=services.settings.host_library_dir)
+
+
+@router.get("/instances/status", response_class=HTMLResponse)
+def statuses(request: Request, services: Svc):
+    """Polled by the list page: one out-of-band status block per card, so only
+    the live parts of each card change."""
+    return render(request, "_status_oob.html", rows=services.instances.rows())
+
+
+@router.get("/instances/{instance_id}/status", response_class=HTMLResponse)
+def status(request: Request, instance: InstanceDep, services: Svc):
+    """Polled by the edit page: the same block, for one instance."""
+    return render(request, "_status_oob.html",
+                  rows=[services.instances.row(instance)])
+
+
+# -- create ------------------------------------------------------------------- #
+
+
+def _new_page(request: Request, services: Svc, error: str | None = None):
+    return render(request, "new.html", games=all_adapters(),
+                  default_game=DEFAULT_GAME, error=error,
+                  library=services.settings.host_library_dir)
+
+
+@router.get("/instances/new", response_class=HTMLResponse)
+def new_form(request: Request, services: Svc):
+    return _new_page(request, services)
+
+
+@router.post("/instances/new")
+def create_instance(request: Request, services: Svc, name: str = Form(...),
+                    game: str = Form(DEFAULT_GAME), steam_library: str = Form("")):
+    try:
+        adapter = get_adapter(game)
+        instance = services.instances.create(name, adapter.key, steam_library.strip())
+    except (KeyError, InstanceError) as exc:
+        return _new_page(request, services, error=str(exc).strip("'\""))
+    return redirect(request, f"/instances/{instance.id}/edit",
+                    Toast(f"Created {instance.name}. Pick a track and cars, then "
+                          "save."))
+
+
+# -- edit --------------------------------------------------------------------- #
+
+
+def _edit_page(request: Request, services: Svc, instance: Instance, cfg: dict, *,
+               errors: list[str], rejected: bool = False,
+               toasts: list[Toast] | tuple = ()) -> HTMLResponse:
+    response = render(request, "edit.html", errors=errors, rejected=rejected,
+                      toasts=toasts, **services.instances.edit_view(instance, cfg))
+    if rejected and is_htmx(request):
+        # The reasons are listed at the top of the form.
+        response.headers["HX-Reswap"] = "outerHTML show:window:top"
+    return response
+
+
+@router.get("/instances/{instance_id}/edit", response_class=HTMLResponse)
+def edit_form(request: Request, instance: InstanceDep, services: Svc):
+    cfg = services.store.load_config(instance)
+    # Validate on the way in, not only on save. A config can go bad without being
+    # touched -- deleting a mod package is the obvious way -- and a refused start
+    # bounces here, so this is where the reason has to appear.
+    return _edit_page(request, services, instance, cfg,
+                      errors=services.instances.preflight(instance, cfg))
+
+
+@router.get("/instances/{instance_id}/edit/mode-fragment", response_class=HTMLResponse)
+def mode_fragment(request: Request, instance: InstanceDep, services: Svc):
+    """The edit form's mode-dependent region, re-rendered by HTMX when the game
+    mode or the track changes, so the track list follows the selection live.
+
+    The request carries the whole form (`hx-include`), so what the user has typed
+    in the region is re-rendered with it instead of reset to the saved values.
+    """
+    form = _multi(request.query_params.multi_items())
+    return render(request, "edit_mode_fragment.html",
+                  **services.instances.fragment_view(instance, form))
+
+
+@router.post("/instances/{instance_id}/edit", response_class=HTMLResponse)
+async def save_instance(request: Request, instance: InstanceDep, services: Svc):
+    form = _multi((await request.form()).multi_items())
+    result = services.instances.save(instance, form)
+    if not result.saved:
+        # Re-render with the user's edits intact so nothing typed is lost.
+        return _edit_page(request, services, instance, result.cfg,
+                          errors=result.errors, rejected=True,
+                          toasts=[Toast("Not saved — fix the problems listed.",
+                                        "error")])
+    toasts = [Toast("Saved. Restart the server to apply.")]
+    if result.notice:
+        toasts.append(Toast(result.notice, "info"))
+    return _edit_page(request, services, instance, result.cfg, errors=[],
+                      toasts=toasts)
+
+
+@router.get("/instances/{instance_id}/preview", response_class=PlainTextResponse)
+def preview(instance: InstanceDep, services: Svc):
+    """The two documents that will actually be handed to the server."""
+    return services.instances.preview(instance)
+
+
+# -- lifecycle ---------------------------------------------------------------- #
+
+
+def _act(request: Request, services: Svc, instance: Instance,
+         action: Callable[[Instance], None], done: str) -> Response:
+    """Run a lifecycle action and answer with the card's fresh status block.
+
+    The block is re-read from Docker afterwards whatever happened, so what the
+    page shows is the state the server is really in, not the one asked for.
+    """
+    try:
+        action(instance)
+    except PreflightError:
+        return redirect(request, f"/instances/{instance.id}/edit",
+                        Toast(f"{instance.name} cannot start until the problems "
+                              "below are fixed.", "error"))
+    except (InstanceError, DockerError) as exc:
+        toast = Toast(str(exc), "error")
+    else:
+        toast = Toast(done)
+
+    if not is_htmx(request):
+        return redirect(request, "/", toast)
+    return render(request, "_status.html", row=services.instances.row(instance),
+                  toasts=[toast])
+
+
+@router.post("/instances/{instance_id}/start")
+def start(request: Request, instance: InstanceDep, services: Svc):
+    return _act(request, services, instance, services.instances.start,
+                f"Started {instance.name}.")
+
+
+@router.post("/instances/{instance_id}/stop")
+def stop(request: Request, instance: InstanceDep, services: Svc):
+    return _act(request, services, instance, services.instances.stop,
+                f"Stopped {instance.name}.")
+
+
+@router.post("/instances/{instance_id}/restart")
+def restart(request: Request, instance: InstanceDep, services: Svc):
+    return _act(request, services, instance, services.instances.restart,
+                f"Restarted {instance.name}.")
+
+
+@router.post("/instances/{instance_id}/delete")
+def delete(request: Request, instance: InstanceDep, services: Svc):
+    services.instances.delete(instance)
+    toast = Toast(f"Deleted {instance.name}.")
+    if not is_htmx(request):
+        return redirect(request, "/", toast)
+    # The card is removed by swapping in nothing; the last one leaves the empty
+    # state in its place.
+    return render(request, "_deleted.html", remaining=services.store.list(),
+                  toasts=[toast])

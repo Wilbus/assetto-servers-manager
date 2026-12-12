@@ -226,17 +226,3 @@ def extract_zip(archive: Path, target: Path) -> None:
 
 def delete(mods_dir: Path, name: str) -> None:
     shutil.rmtree(get_package(mods_dir, name).path)
-
-
-def chown_tree(path: Path, uid: int) -> None:
-    """Hand a tree to the uid the game runs as inside its container.
-
-    Best effort, like InstanceStore.grant_server_access: a rootless or
-    userns-remapped daemon may not allow it, and the mount is read-only anyway.
-    """
-    try:
-        for current, dirs, files in os.walk(path):
-            for entry in (current, *(os.path.join(current, n) for n in dirs + files)):
-                os.chown(entry, uid, uid)
-    except (PermissionError, OSError):
-        pass

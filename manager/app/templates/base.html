@@ -1,29 +1,56 @@
+{% from "components/ui.html" import icon, toast %}
 <!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{% block title %}Game Server Manager{% endblock %}</title>
-  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <title>{% block title %}Servers{% endblock %} · Game Server Manager</title>
+  {# Attributes apply to the element that carries them, never to its children:
+     an hx-select on a form must not leak into the selects inside it. #}
+  <meta name="htmx-config" content='{"disableInheritance": true}'>
+  <link rel="icon" href="{{ asset('favicon.svg') }}" type="image/svg+xml">
   <link rel="alternate icon" href="/static/favicon.ico" sizes="16x16 32x32">
-  <link rel="stylesheet" href="/static/app.css">
-  <script src="/static/htmx.min.js" defer></script>
+  <link rel="stylesheet" href="{{ asset('app.css') }}">
+  <script src="{{ asset('vendor/htmx.min.js') }}" defer></script>
+  <script src="{{ asset('js/app.js') }}" defer></script>
+  {% block scripts %}{% endblock %}
+  <script src="{{ asset('vendor/alpine.min.js') }}" defer></script>
 </head>
 <body>
+{% set path = request.url.path %}
 <header class="topbar">
-  <a class="brand" href="/">Game&nbsp;Servers</a>
-  <nav>
-    <a href="/">Instances</a>
-    <a href="/mods">Mods</a>
-    <a href="/steam">Steam</a>
+  <a class="brand" href="/"><img src="{{ asset('favicon.svg') }}" alt=""><span>Game Servers</span></a>
+  <nav class="nav" aria-label="Main">
+    <a href="/" {% if path == "/" or path.startswith("/instances") %}aria-current="page"{% endif %}>
+      {{ icon('server') }}<span>Servers</span></a>
+    <a href="/mods" {% if path.startswith("/mods") %}aria-current="page"{% endif %}>
+      {{ icon('package') }}<span>Mods</span></a>
+    <a href="/steam" {% if path.startswith("/steam") %}aria-current="page"{% endif %}>
+      {{ icon('download') }}<span>Steam</span></a>
   </nav>
-  <form method="post" action="/logout" class="right">
-    <button class="link" type="submit">Sign out</button>
+  <form method="post" action="/logout" class="signout">
+    <button class="btn btn-ghost btn-sm" type="submit">{{ icon('logout') }}<span>Sign out</span></button>
   </form>
 </header>
 
-<main>
+<main class="page">
   {% block content %}{% endblock %}
 </main>
+
+<div id="toasts" class="toasts" aria-live="polite">
+  {% for item in toasts %}{{ toast(item.message, item.kind) }}{% endfor %}
+</div>
+<template id="toast-template">{{ toast("") }}</template>
+
+<dialog id="confirm-dialog" class="confirm" data-testid="confirm-dialog">
+  <form method="dialog">
+    <h2 data-confirm-title>Are you sure?</h2>
+    <p data-confirm-text></p>
+    <div class="actions">
+      <button class="btn" value="cancel" data-confirm-cancel>Cancel</button>
+      <button class="btn btn-danger solid" value="ok" data-confirm-ok>Confirm</button>
+    </div>
+  </form>
+</dialog>
 </body>
 </html>

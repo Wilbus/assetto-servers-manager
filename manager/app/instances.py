@@ -7,8 +7,8 @@ restarted, or crash, without losing track of running servers.
 
 from __future__ import annotations
 
+import dataclasses
 import json
-import os
 import re
 import shutil
 import unicodedata
@@ -17,15 +17,24 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .config import Settings
-from .games import GameAdapter, PortSpec, get_adapter, resolve_game_dir
+from .games import GameAdapter, get_adapter, resolve_game_dir
 from .mods import iter_packages
+from .util.fs import chown_paths, link_or_copy, write_atomic
 
 META_FILENAME = "instance.json"
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,38}[a-z0-9]$")
+# What a lookup accepts: anything that is a plain directory name. Looser than
+# ID_RE on purpose -- an instance directory made by hand must still be listed --
+# but it can never be "..", a hidden file or a path.
+LOOKUP_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 
 
 class InstanceError(Exception):
     """A problem the user can fix, safe to render in the UI."""
+
+
+class InstanceNotFound(InstanceError):
+    """No instance has that id (a stale link, or one deleted in another tab)."""
 
 
 @dataclass
@@ -90,12 +99,13 @@ class InstanceStore:
         return found
 
     def get(self, instance_id: str) -> Instance:
+        # The id arrives from a URL: refuse anything that is not an id before it
+        # reaches a path join.
         path = self.dir_for(instance_id) / META_FILENAME
-        if not path.is_file():
-            raise InstanceError(f"No such instance: {instance_id}")
+        if not LOOKUP_RE.match(instance_id) or not path.is_file():
+            raise InstanceNotFound(f"No such instance: {instance_id}")
         meta = json.loads(path.read_text())
-        known = {"id", "name", "game", "created", "autostart", "steam_library",
-                 "network_mode"}
+        known = {f.name for f in dataclasses.fields(Instance)} - {"meta"}
         return Instance(
             id=meta.get("id", instance_id),
             name=meta.get("name", instance_id),
@@ -118,7 +128,7 @@ class InstanceStore:
         # must find nothing saved. It only reads cfg, so this ordering is free.
         self.sync_mods(instance, cfg)
         path = self.dir_for(instance.id) / instance.adapter.config_filename
-        _write_atomic(path, json.dumps(cfg, indent=2, ensure_ascii=False))
+        write_atomic(path, json.dumps(cfg, indent=2, ensure_ascii=False))
         # The atomic replace leaves a fresh root-owned file, so re-apply ownership
         # or the server loses read access after the first edit.
         self.grant_server_access(instance)
@@ -146,8 +156,7 @@ class InstanceStore:
         if mod_cars is None:
             return  # a game with no mod support
 
-        selected = {car.get("name") for car in cfg.get("Event", {}).get("Cars", [])
-                    if car.get("is_selected")}
+        selected = adapter.selected_cars(cfg)
 
         target = self.mods_dir_for(instance.id)
         staging = target.with_name(target.name + ".tmp")
@@ -167,7 +176,7 @@ class InstanceStore:
                         "server reads one flat folder, so they cannot be used "
                         "together — rename one or deselect its cars.")
                 placed[source.name] = package.name
-                _link_or_copy(source, staging / source.name)
+                link_or_copy(source, staging / source.name)
 
         shutil.rmtree(target, ignore_errors=True)
         staging.replace(target)
@@ -224,27 +233,18 @@ class InstanceStore:
         its container (wineuser, uid 1010 in the docker-wine base image). Without
         this the game silently fails to write anything under /config.
         """
-        uid = self.settings.server_uid
         directory = self.dir_for(instance.id)
-        try:
-            for path in (directory, directory / "results", directory / "logs",
-                         directory / "mods"):
-                if path.exists():
-                    os.chown(path, uid, uid)
-            for path in (directory / "mods").glob("*"):
-                os.chown(path, uid, uid)
-            config = directory / instance.adapter.config_filename
-            if config.exists():
-                os.chown(config, uid, uid)
-        except (PermissionError, OSError):
-            # Not fatal: a rootless or userns-remapped setup may not allow it, and
-            # the config is only read. Results writing may still fail.
-            pass
+        # Best effort: a rootless or userns-remapped setup may not allow it, and the
+        # config is only read. Results writing may still fail in that case.
+        chown_paths([directory, directory / "results", directory / "logs",
+                     directory / "mods", *(directory / "mods").glob("*"),
+                     directory / instance.adapter.config_filename],
+                    self.settings.server_uid)
 
     def save_meta(self, instance: Instance) -> None:
         path = self.dir_for(instance.id) / META_FILENAME
         path.parent.mkdir(parents=True, exist_ok=True)
-        _write_atomic(path, json.dumps(instance.to_meta(), indent=2))
+        write_atomic(path, json.dumps(instance.to_meta(), indent=2))
 
     def delete(self, instance: Instance) -> None:
         shutil.rmtree(self.dir_for(instance.id), ignore_errors=True)
@@ -254,7 +254,9 @@ class InstanceStore:
             base = f"s-{base}"[:40].strip("-")
         candidate, n = base, 2
         while self.dir_for(candidate).exists():
-            candidate = f"{base}-{n}"
+            suffix = f"-{n}"
+            # Trim the base rather than overflow the id's length limit.
+            candidate = base[:40 - len(suffix)].rstrip("-") + suffix
             n += 1
         return candidate
 
@@ -281,18 +283,3 @@ class InstanceStore:
                         f"Port {spec.port}/{spec.protocol} is already used by "
                         f"{other.name!r}")
         return problems
-
-
-def _link_or_copy(source: Path, target: Path) -> None:
-    """Hardlink, falling back to a copy when the store is on another filesystem."""
-    try:
-        os.link(source, target)
-    except OSError:
-        shutil.copy2(source, target)
-
-
-def _write_atomic(path: Path, text: str) -> None:
-    """Write via a temp file so a crash mid-write cannot truncate a live config."""
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    tmp.replace(path)

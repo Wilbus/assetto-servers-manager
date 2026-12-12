@@ -5,21 +5,16 @@ The stream endpoint subscribes to a Job and forwards these events, so ordering,
 replay consistency and "a dead subscriber must never stall append()" are the
 properties that matter.
 
-Run:  python3 tests/test_steam_job.py
+Run:  scripts/test.sh tests/test_steam_job.py
 """
 
 from __future__ import annotations
 
 import os
-import sys
 import threading
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "manager"))
-sys.path.insert(0, str(ROOT / "shared"))
-
-from app.steam import STREAM_END, Job, SteamError  # noqa: E402
+from app.steam import STREAM_END, Job, SteamError
 
 
 def _lines_of(queue) -> list[str]:
@@ -116,7 +111,7 @@ def test_send_answers_prompt_and_announces_it() -> None:
     job = Job(title="t")
     read_fd, write_fd = os.pipe()
     try:
-        job._fd = write_fd
+        job.attach(None, write_fd)
         job.prompt_guard()
         queue, _ = job.subscribe()
         job.send(" ABCDE ")
@@ -131,7 +126,7 @@ def test_send_answers_prompt_and_announces_it() -> None:
 def test_send_rejects_finished_jobs() -> None:
     job = Job(title="t")
     job.finished = True
-    job._fd = 0  # must not matter; finished is checked first
+    job.attach(None, 0)  # must not matter; finished is checked first
     try:
         job.send("nope")
     except SteamError:
@@ -146,7 +141,7 @@ def test_send_rejects_finished_jobs() -> None:
 def test_finish_closes_subscribers_with_done() -> None:
     job = Job(title="t")
     queue, _ = job.subscribe()
-    job._finish(3, "steamcmd exited with status 3.")
+    job.finish(3, "steamcmd exited with status 3.")
     assert job.finished and job.exit_code == 3
     assert queue.get_nowait() == {"event": "line",
                                   "data": "steamcmd exited with status 3."}
@@ -157,7 +152,7 @@ def test_finish_closes_subscribers_with_done() -> None:
 
 def test_subscribing_to_a_finished_job_queues_done() -> None:
     job = Job(title="t")
-    job._finish(0, "Done.")
+    job.finish(0, "Done.")
     queue, replay = job.subscribe()
     assert replay == ["Done."]
     assert queue.get_nowait() == {"event": "done", "data": "0"}
@@ -171,7 +166,7 @@ def test_finish_right_after_subscribe_reaches_the_queue() -> None:
     job = Job(title="t")
     job.append("working")
     queue, replay = job.subscribe()
-    job._finish(0, "Done.")
+    job.finish(0, "Done.")
     assert replay == ["working"]
     assert queue.get_nowait() == {"event": "line", "data": "Done."}
     assert queue.get_nowait() == {"event": "done", "data": "0"}
@@ -190,7 +185,7 @@ def test_final_line_is_logged_before_finished_flips() -> None:
         original(text)
 
     job.append = spy
-    job._finish(0, "Done.")
+    job.finish(0, "Done.")
     assert seen == [False]
     assert job.snapshot()[-1] == "Done."
 
@@ -201,8 +196,9 @@ def test_install_without_account_fails_before_any_job() -> None:
     from app.steam import SteamCmd
     steam = SteamCmd()
     try:
-        steam.install_app(library=Path(tempfile.mkdtemp()), app_id=1,
-                          install_dir="x", username="", password="")
+        library = Path(tempfile.mkdtemp())
+        steam.install_app(library=library, app_id=1, target=library / "x",
+                          username="", password="")
     except SteamError:
         assert steam.job is None
     else:
@@ -223,8 +219,9 @@ def test_install_failure_in_background_finishes_the_job() -> None:
             raise SteamError("Could not install steamcmd: offline")
 
     steam = Broken()
-    job = steam.install_app(library=Path(tempfile.mkdtemp()), app_id=1,
-                            install_dir="x", username="u", password="p")
+    library = Path(tempfile.mkdtemp())
+    job = steam.install_app(library=library, app_id=1, target=library / "x",
+                            username="u", password="p")
     assert steam.job is job  # visible to the page before provisioning ends
     deadline = time.time() + 5
     while not job.finished and time.time() < deadline:
@@ -256,17 +253,3 @@ def test_concurrent_append_storm_loses_nothing() -> None:
     assert sorted(received) == expected  # no loss
     assert len(received) == len(set(received))  # no duplication
     assert sorted(job.snapshot()) == expected
-
-
-if __name__ == "__main__":
-    failures = 0
-    for name, fn in sorted(globals().items()):
-        if not name.startswith("test_"):
-            continue
-        try:
-            fn()
-            print(f"PASS {name}")
-        except AssertionError as exc:
-            failures += 1
-            print(f"FAIL {name}: {exc}")
-    sys.exit(1 if failures else 0)

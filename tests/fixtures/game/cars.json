@@ -1,0 +1,10 @@
+{
+  "cars": [
+    {"name": "preset_695b_mech_1", "display_name": "Abarth 695 Biposto - Standard", "performance_indicator": 10.22, "property_1": 0, "property_2": 0, "property_3": 0},
+    {"name": "preset_gtam_mech_1", "display_name": "Alfa Romeo Giulia GTAm - Standard", "performance_indicator": 11.57, "property_1": 0, "property_2": 0, "property_3": 0},
+    {"name": "preset_75t_mech_1", "display_name": "Alfa Romeo 75 Turbo Evoluzione - Standard", "performance_indicator": 8.16, "property_1": 0, "property_2": 1, "property_3": 0},
+    {"name": "preset_m4gt3_mech_1", "display_name": "BMW M4 GT3 Evo - GT3", "performance_indicator": 18.4, "property_1": 1, "property_2": 0, "property_3": 0},
+    {"name": "preset_gt3rs_mech_1", "display_name": "Porsche 911 GT3 RS - Standard", "performance_indicator": 15.1, "property_1": 0, "property_2": 0, "property_3": 0},
+    {"name": "preset_stevo2_mech_1", "display_name": "Lamborghini Huracán ST EVO2 - Super Trofeo", "performance_indicator": 18.9, "property_1": 1, "property_2": 0, "property_3": 0}
+  ]
+}

@@ -1,9 +1,10 @@
 """The game adapter seam.
 
 Everything game-specific lives behind this interface: the Steam app id, the shape
-of the config file, how a config turns into a command line, and which ports it
-wants published. Adding a second game means adding a module here and registering
-it -- main.py and docker_ctl.py must never import a concrete adapter.
+of the config file, how a config turns into a command line, which ports it wants
+published and how to ask a running server how many players it has. Adding a second
+game means adding a module here and registering it -- the routes, services and
+docker_ctl.py must never import a concrete adapter.
 
 An adapter deliberately knows nothing about the host layout. It contributes
 `install_dir` (a name under steamapps/common) and receives an already-resolved
@@ -101,6 +102,26 @@ class GameAdapter(Protocol):
 
     def summary(self, cfg: dict) -> dict[str, str]:
         """Short key/value overview for the instance list."""
+
+    def edit_context(self, cfg: dict, catalog: dict) -> dict:
+        """Template context for the edit form's game-specific parts.
+
+        `cfg` may be the saved config or one overlaid with an in-flight form, so
+        the same call serves the page and the fragment re-rendered on a mode change.
+        """
+
+    def preview(self, cfg: dict, game_dir: Path | None) -> str:
+        """The launch documents this config produces, as text for a human."""
+
+    def selected_cars(self, cfg: dict) -> set[str]:
+        """Names of the cars this config puts on the grid (drives mod delivery)."""
+
+    def max_players(self, cfg: dict) -> int | None:
+        """The configured player cap, or None when the config does not say."""
+
+    def query_players(self, host: str, cfg: dict,
+                      timeout: float = 1.0) -> int | None:
+        """Players connected to a *running* server, or None if it did not answer."""
 
 
 _REGISTRY: dict[str, GameAdapter] = {}

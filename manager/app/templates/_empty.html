@@ -1,0 +1,7 @@
+{% from "components/ui.html" import icon %}
+<div class="card empty-state" data-testid="empty">
+  {{ icon('server') }}
+  <h2>No servers yet</h2>
+  <p>Create one, then install the game from the Steam tab if you have not already.</p>
+  <a class="btn btn-primary" href="/instances/new">{{ icon('plus') }}<span>New server</span></a>
+</div>

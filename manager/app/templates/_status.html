@@ -1,0 +1,24 @@
+{# The live part of an instance: state, players and the start/stop controls.
+   Returned on its own by the lifecycle actions, and out-of-band (oob=True) by the
+   status polls, so the rest of the card is never re-rendered under the user. #}
+{% from "components/ui.html" import icon, action, status_pill %}
+{% set instance = row.instance %}
+{% set target = "#status-" ~ instance.id %}
+<div id="status-{{ instance.id }}" class="status-block" data-testid="status"
+     {% if oob %}hx-swap-oob="true"{% endif %}>
+  <div class="status-line">
+    {{ status_pill(row) }}
+    <span class="players {{ '' if row.running else 'idle' }}" data-testid="players"
+          title="{% if not row.running %}Not running{% elif row.players is none %}The server did not answer on its HTTP port — still starting, or not reachable from the manager (GAME_HOST){% else %}Players connected{% endif %}">
+      {{ icon('users') }}<span>{{ row.players_label }}</span>
+    </span>
+  </div>
+  <div class="actions">
+    {% if row.running %}
+      {{ action("/instances/" ~ instance.id ~ "/restart", "Restart", "restart", target, testid="restart", needs_saved=True) }}
+      {{ action("/instances/" ~ instance.id ~ "/stop", "Stop", "stop", target, testid="stop") }}
+    {% else %}
+      {{ action("/instances/" ~ instance.id ~ "/start", "Start", "play", target, kind="btn-primary", testid="start", needs_saved=True) }}
+    {% endif %}
+  </div>
+</div>

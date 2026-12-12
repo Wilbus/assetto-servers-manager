@@ -9,12 +9,14 @@ against launcher-produced output (tests/test_acevo_args.py).
 from __future__ import annotations
 
 import json
+import urllib.request
 from functools import lru_cache
 from pathlib import Path
 
 import acevo_args
 
 from ..mods import iter_packages
+from ..util.dotpath import set_path
 from . import kspkg
 from .base import Field, GameAdapter, PortSpec, register
 
@@ -95,19 +97,12 @@ CAR_ALIASES = {
 }
 
 
-def _get(cfg: dict, path: str):
-    node = cfg
-    for part in path.split("."):
-        node = node.get(part, {})
-    return node if node != {} else None
-
-
-def _set(cfg: dict, path: str, value) -> None:
-    parts = path.split(".")
-    node = cfg
-    for part in parts[:-1]:
-        node = node.setdefault(part, {})
-    node[parts[-1]] = value
+# The server's embedded HTTP server answers GET / with a tiny status document,
+# {"clients": N, "version": V, "protocol": P}, served as text/html. Nothing else
+# on that port answers (every other path is a 404), and `clients` is the connected
+# player count. Never routed through a proxy: the target is always local.
+_STATUS_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+_STATUS_MAX_BYTES = 4096
 
 
 @lru_cache(maxsize=32)
@@ -307,7 +302,10 @@ class AcEvoAdapter:
                 for car in self.mod_cars(package.path)}
 
     def events_for(self, game_dir: Path, game_type: str) -> list[dict]:
-        return self.catalog(game_dir)["events"].get(game_type, [])
+        filename = EVENTS_FILE.get(game_type)
+        if filename is None:
+            return []
+        return _load_game_file(game_dir, filename).get("events", [])
 
     @staticmethod
     def track_value(event: dict) -> str:
@@ -389,19 +387,19 @@ class AcEvoAdapter:
                 continue
             raw = first(field.path)
             if field.kind == "bool":
-                _set(cfg, field.path, raw is not None)
+                set_path(cfg, field.path, raw is not None)
             elif raw is None or (field.kind == "int" and raw == ""):
                 continue
             elif field.kind == "int":
-                _set(cfg, field.path, int(raw))
+                set_path(cfg, field.path, int(raw))
             else:
-                _set(cfg, field.path, raw)
+                set_path(cfg, field.path, raw)
 
         if (track := first("Event.SelectedTrackValue")) is not None:
-            _set(cfg, "Event.SelectedTrackValue", track)
+            set_path(cfg, "Event.SelectedTrackValue", track)
         spawn = "Sessions.FreeroamSession.SelectedSpawnValue"
         if freeroam_shown and (value := first(spawn)) is not None:
-            _set(cfg, spawn, value)
+            set_path(cfg, spawn, value)
 
         self._apply_sessions(cfg, form)
         self._apply_cars(cfg, form)
@@ -420,8 +418,12 @@ class AcEvoAdapter:
                 values = form.get(f"Sessions.{key}.{name}")
                 if values and values[0] != "":
                     block[name] = cast(values[0])
-            block["forceTimeDuration"] = (
-                f"Sessions.{key}.forceTimeDuration" in form)
+            # An unticked checkbox submits nothing, so only read it when the row
+            # was actually sent: a row this mode greys out is disabled, and must
+            # keep what it has rather than be read as unticked.
+            if any(name.startswith(f"Sessions.{key}.") for name in form):
+                block["forceTimeDuration"] = (
+                    f"Sessions.{key}.forceTimeDuration" in form)
             # IsVisible is the launcher's own UI state; mirror what we emit so the
             # stock launcher opens the file showing the same session set.
             block["IsVisible"] = key in emitted
@@ -523,7 +525,7 @@ class AcEvoAdapter:
                 if freeroam.get(key) not in dict(options):
                     errors.append(f"Select a valid traffic {label}")
 
-        if not any(c.get("is_selected") for c in event.get("Cars", [])):
+        if not self.selected_cars(cfg):
             errors.append("At least one car must be selected")
 
         # A mod car whose package has been deleted stays selected in the config and
@@ -583,17 +585,78 @@ class AcEvoAdapter:
         return None
 
     def summary(self, cfg: dict) -> dict[str, str]:
-        server = cfg.get("Server", {})
         event = cfg.get("Event", {})
         track = (event.get("SelectedTrackValue") or "").split("|")
-        cars = sum(1 for c in event.get("Cars", []) if c.get("is_selected"))
         return {
             "Track": f"{track[0]} ({track[1]})" if len(track) == 4 else "—",
             "Mode": dict(GAME_TYPES).get(
                 event.get("SelectedSessionTypeValue", ""), "—"),
-            "Cars": str(cars),
-            "Slots": str(server.get("MaxPlayers", "—")),
+            "Cars": str(len(self.selected_cars(cfg))),
         }
+
+    def selected_cars(self, cfg: dict) -> set[str]:
+        return {car.get("name") for car in cfg.get("Event", {}).get("Cars", [])
+                if car.get("is_selected")}
+
+    def max_players(self, cfg: dict) -> int | None:
+        try:
+            return int(cfg.get("Server", {}).get("MaxPlayers")) or None
+        except (TypeError, ValueError):
+            return None
+
+    def query_players(self, host: str, cfg: dict,
+                      timeout: float = 1.0) -> int | None:
+        try:
+            port = int(cfg.get("Server", {}).get("HttpPort") or 0)
+        except (TypeError, ValueError):
+            return None
+        if not port:
+            return None
+        try:
+            with _STATUS_OPENER.open(f"http://{host}:{port}/",
+                                     timeout=timeout) as response:
+                doc = json.loads(response.read(_STATUS_MAX_BYTES))
+        except (OSError, ValueError):
+            return None  # starting up, crashed, or not this game on that port
+        clients = doc.get("clients") if isinstance(doc, dict) else None
+        if isinstance(clients, bool) or not isinstance(clients, int) or clients < 0:
+            return None
+        return clients
+
+    # -- edit form -----------------------------------------------------------
+
+    def edit_context(self, cfg: dict, catalog: dict) -> dict:
+        game_type = cfg.get("Event", {}).get("SelectedSessionTypeValue", "")
+        events = catalog["events"].get(game_type, [])
+        emitted = acevo_args.GAME_TYPE_SESSIONS.get(game_type, [])
+        freeroam = "FreeroamSession" in emitted
+        # Spawns belong to the selected track; right after a mode switch the saved
+        # track is still the old mode's, and the browser will preselect the first.
+        track = cfg.get("Event", {}).get("SelectedTrackValue")
+        current = next((e for e in events if self.track_value(e) == track),
+                       events[0] if events else {})
+        return {
+            "fields": self.fields(),
+            "track_value": self.track_value,
+            "session_keys": SESSION_KEYS,
+            "sections": ["Server", "Event"] + (["Freeroam"] if freeroam else []),
+            "freeroam": freeroam,
+            "spawns": current.get("spawns", []),
+            "events": events,
+            "emitted_sessions": emitted,
+            "cars": catalog["cars"],
+            "car_state": {c.get("name"): c
+                          for c in cfg.get("Event", {}).get("Cars", [])},
+        }
+
+    def preview(self, cfg: dict, game_dir: Path | None) -> str:
+        try:
+            docs = acevo_args.build_documents(cfg, game_dir)
+        except Exception as exc:  # noqa: BLE001 - shown to the user as-is
+            return f"Could not build launch arguments:\n{exc}"
+        return "\n\n".join(
+            f"=== -{name} ===\n{json.dumps(doc, indent=2, ensure_ascii=False)}"
+            for name, doc in docs.items())
 
 
 adapter: GameAdapter = register(AcEvoAdapter())

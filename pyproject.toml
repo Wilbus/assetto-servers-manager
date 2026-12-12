@@ -1,0 +1,40 @@
+# Tooling only: the manager is not packaged. Its code lives in manager/app and the
+# shared encoder in shared/, both put on the import path for tests below.
+
+[tool.pytest.ini_options]
+pythonpath = ["manager", "shared", "tests"]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+markers = [
+    "browser: drives a real headless Chromium through Playwright",
+    "e2e: runs a real uvicorn process and a fake steamcmd under a pty",
+    "real_library: needs STEAM_LIBRARY_DIR pointing at a real game install",
+]
+filterwarnings = [
+    # Starlette's TestClient and Jinja raise these on Python 3.10; not ours.
+    "ignore::DeprecationWarning:starlette.*",
+    "ignore::DeprecationWarning:websockets.*",
+    "ignore::DeprecationWarning:uvicorn.*",
+]
+
+[tool.ruff]
+target-version = "py310"  # host venv is 3.10; the manager image is 3.12
+line-length = 90
+extend-exclude = ["manager/app/static"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = [
+    "E501",  # long strings in user-facing messages
+    "B008",  # FastAPI's Depends/Form defaults
+    "B905",  # zip(strict=) adds nothing to the byte-twiddling that uses it
+]
+
+[tool.ruff.lint.isort]
+# Everything on pytest's pythonpath is ours.
+known-first-party = ["app", "acevo_args", "helpers", "fakes", "conftest",
+                     "test_mods_routes"]
+
+[tool.ruff.lint.per-file-ignores]
+# Adapters register on import; the registry is imported first on purpose.
+"manager/app/games/__init__.py" = ["I001"]

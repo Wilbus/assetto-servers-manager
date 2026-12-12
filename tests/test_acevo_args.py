@@ -6,20 +6,17 @@ stock ServerLauncher.exe produced for `server_launcher_practice.json`. It is the
 only ground truth we have for the wire format, so any change to acevo_args.py has
 to keep reproducing it byte for byte.
 
-Run:  python3 tests/test_acevo_args.py
+Run:  scripts/test.sh tests/test_acevo_args.py
 """
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
+import acevo_args
+
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "shared"))
-
-import acevo_args  # noqa: E402
-
-FIXTURES = Path(__file__).resolve().parent / "fixtures"
+FIXTURES = ROOT / "tests" / "fixtures"
 
 
 def test_matches_launcher_output() -> None:
@@ -169,17 +166,3 @@ def test_freeroam_spawn_is_an_index() -> None:
     # Missing file and missing directory both fall back rather than fail.
     assert _spawn_park(_freeroam("Adenau"), "/nonexistent") == 0
     assert _spawn_park(_freeroam("Adenau")) == 0
-
-
-if __name__ == "__main__":
-    failures = 0
-    for name, fn in sorted(globals().items()):
-        if not name.startswith("test_"):
-            continue
-        try:
-            fn()
-            print(f"PASS {name}")
-        except AssertionError as exc:
-            failures += 1
-            print(f"FAIL {name}: {exc}")
-    sys.exit(1 if failures else 0)

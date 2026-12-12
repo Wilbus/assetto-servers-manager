@@ -6,7 +6,7 @@ their cars, and each instance materialises only the packages its grid selects. A
 mismatch between any two of them is silent -- a car that renders but never saves,
 or a server that advertises content it cannot load -- so they are tested together.
 
-Run:  python3 tests/test_mods.py
+Run:  scripts/test.sh tests/test_mods.py
 """
 
 from __future__ import annotations
@@ -14,20 +14,15 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import sys
 import tempfile
 import zipfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "manager"))
-sys.path.insert(0, str(ROOT / "shared"))
-
-from app import mods  # noqa: E402
-from app.mods import Package  # noqa: E402
-from app.config import Settings  # noqa: E402
-from app.games.acevo import AcEvoAdapter  # noqa: E402
-from app.instances import InstanceError, InstanceStore  # noqa: E402
+from app import mods
+from app.config import Settings
+from app.games.acevo import AcEvoAdapter
+from app.instances import InstanceError, InstanceStore
+from app.mods import Package
 
 ADAPTER = AcEvoAdapter()
 
@@ -457,17 +452,3 @@ def test_bare_json_upload_and_delete() -> None:
     else:
         raise AssertionError("deleting a missing package should have raised")
     shutil.rmtree(root)
-
-
-if __name__ == "__main__":
-    failures = 0
-    for name, fn in sorted(globals().items()):
-        if not name.startswith("test_"):
-            continue
-        try:
-            fn()
-            print(f"PASS {name}")
-        except AssertionError as exc:
-            failures += 1
-            print(f"FAIL {name}: {exc}")
-    sys.exit(1 if failures else 0)

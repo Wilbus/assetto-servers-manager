@@ -31,6 +31,7 @@ from pathlib import Path
 from queue import Queue
 
 from .streams import STREAM_END, offer
+from .util.text import strip_ansi
 
 STEAMCMD_URL = "https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz"
 
@@ -38,8 +39,6 @@ STEAMCMD_URL = "https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.
 # of output rather than against whole lines.
 GUARD_PROMPT = re.compile(r"Steam Guard code:|Two-factor code:", re.I)
 PASSWORD_PROMPT = re.compile(r"password:\s*$", re.I)
-
-_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\r")
 
 # Per-subscriber event buffer. A wedged browser tab must never stall the
 # steamcmd pump, so slow subscribers drop their oldest events instead of
@@ -73,6 +72,10 @@ class Job:
     _fd: int | None = None
     _pid: int | None = None
     _cancelled: bool = False
+
+    @property
+    def cancelled(self) -> bool:
+        return self._cancelled
 
     # -- streaming -----------------------------------------------------------
 
@@ -111,7 +114,7 @@ class Job:
         for queue in self._subscribers:
             offer(queue, event)
 
-    def _finish(self, exit_code: int | None, message: str) -> None:
+    def finish(self, exit_code: int | None, message: str) -> None:
         """Log the outcome, mark the job finished and close every subscriber.
 
         The closing line goes into the log *before* `finished` flips: a stream
@@ -138,8 +141,10 @@ class Job:
 
     def append(self, text: str) -> None:
         with self._lock:
+            # splitlines() also breaks on a bare \r, so a redrawn progress line
+            # arrives as separate pieces and the blank ones are dropped below.
             for line in text.splitlines():
-                cleaned = _ANSI.sub("", line).rstrip()
+                cleaned = strip_ansi(line).rstrip()
                 if cleaned:
                     self.lines.append(cleaned)
                     self._publish({"event": "line", "data": cleaned})
@@ -147,6 +152,18 @@ class Job:
     def snapshot(self) -> list[str]:
         with self._lock:
             return list(self.lines)
+
+    def attach(self, pid: int | None, fd: int | None) -> None:
+        """Bind the job to its running process: `fd` is the pty that answers
+        prompts, `pid` is what cancel() signals. A job cancelled while the
+        process was being spawned is cancelled again now that it can be."""
+        self._pid, self._fd = pid, fd
+        if self._cancelled:
+            self.cancel()
+
+    def detach(self) -> None:
+        """The process is gone: nothing can be written to it any more."""
+        self._fd = None
 
     def send(self, text: str) -> None:
         """Answer a prompt (the Steam Guard code)."""
@@ -162,10 +179,8 @@ class Job:
         # checks this before it spawns.
         self._cancelled = True
         if self._pid and not self.finished:
-            try:
+            with suppress(ProcessLookupError):
                 os.kill(self._pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
 
 
 class SteamCmd:
@@ -195,14 +210,7 @@ class SteamCmd:
         if script.is_file():
             return script
 
-        library = Path(library)
-        if not library.is_dir():
-            raise SteamError(f"Steam library {library} does not exist")
-        if not os.access(library, os.W_OK):
-            raise SteamError(
-                f"Steam library {library} is not writable by the manager. "
-                "It must be mounted read-write.")
-
+        _check_library(Path(library))
         target.mkdir(parents=True, exist_ok=True)
         archive = target / "steamcmd_linux.tar.gz"
         log(f"Downloading steamcmd into {target} ...")
@@ -224,10 +232,13 @@ class SteamCmd:
 
     # -- running -------------------------------------------------------------
 
-    def install_app(self, *, library: Path, app_id: int, install_dir: str,
+    def install_app(self, *, library: Path, app_id: int, target: Path,
                     username: str, password: str, validate: bool = True,
-                    platform: str = "windows") -> Job:
-        """Start an app_update. Returns immediately; watch the Job for output.
+                    platform: str = "windows", title: str | None = None) -> Job:
+        """Start an app_update into `target`. Returns immediately; watch the Job.
+
+        `target` is the game's directory inside `library`, as the caller resolved
+        it -- this module does not know the steamapps layout.
 
         Problems the operator can fix before anything runs are raised here.
         Everything slow (downloading steamcmd on first use, then the update
@@ -242,33 +253,27 @@ class SteamCmd:
                 raise SteamError(
                     "No Steam account configured. Set STEAM_USER and STEAM_PASS "
                     "— this app is licence-gated, so anonymous login will not work.")
-            if not library.is_dir():
-                raise SteamError(f"Steam library {library} does not exist")
-            if not os.access(library, os.W_OK):
-                raise SteamError(
-                    f"Steam library {library} is not writable by the manager. "
-                    "It must be mounted read-write.")
+            _check_library(library)
 
-            job = Job(title=f"Installing app {app_id}")
+            job = Job(title=title or f"Installing app {app_id}")
             self._job = job
         threading.Thread(
             target=self._run, daemon=True, name=f"steamcmd-{app_id}",
             kwargs={"job": job, "library": library, "app_id": app_id,
-                    "install_dir": install_dir, "username": username,
+                    "target": Path(target), "username": username,
                     "password": password, "validate": validate,
                     "platform": platform},
         ).start()
         return job
 
-    def _run(self, *, job: Job, library: Path, app_id: int, install_dir: str,
+    def _run(self, *, job: Job, library: Path, app_id: int, target: Path,
              username: str, password: str, validate: bool, platform: str) -> None:
         try:
             script = self.ensure_installed(library, job.append)
-            if job._cancelled:
-                job._finish(None, "Cancelled.")
+            if job.cancelled:
+                job.finish(None, "Cancelled.")
                 return
 
-            target = library / "steamapps" / "common" / install_dir
             target.mkdir(parents=True, exist_ok=True)
 
             # Order matters: steamcmd applies these positionally. Forcing the
@@ -298,7 +303,7 @@ class SteamCmd:
             job.append(f"$ {_redact(argv, password)}")
             process, fd = self._spawn(job, argv, env, cwd=self.steamcmd_dir(library))
         except Exception as exc:  # noqa: BLE001 - the job must always finish
-            job._finish(None, f"Steam job failed: {exc}")
+            job.finish(None, f"Steam job failed: {exc}")
             return
         self._pump(job, process, fd)
 
@@ -318,11 +323,7 @@ class SteamCmd:
             os.close(secondary)
             raise SteamError(f"Could not run steamcmd: {exc}") from exc
         os.close(secondary)
-
-        job._fd = primary
-        job._pid = process.pid
-        if job._cancelled:  # cancelled while we were starting it
-            job.cancel()
+        job.attach(process.pid, primary)
         return process, primary
 
     @staticmethod
@@ -343,7 +344,7 @@ class SteamCmd:
                         break
                     text = chunk.decode("utf-8", "replace")
                     job.append(text)
-                    tail = (tail + _ANSI.sub("", text))[-200:]
+                    tail = (tail + strip_ansi(text))[-200:]
                     if GUARD_PROMPT.search(tail):
                         job.prompt_guard()
                         tail = ""
@@ -351,12 +352,10 @@ class SteamCmd:
                     break
         finally:
             exit_code = process.wait()
-            job._fd = None
-            try:
+            job.detach()
+            with suppress(OSError):
                 os.close(fd)
-            except OSError:
-                pass
-            job._finish(exit_code,
+            job.finish(exit_code,
                         "Done." if exit_code == 0
                         else f"steamcmd exited with status {exit_code}.")
 
@@ -364,6 +363,16 @@ class SteamCmd:
 def _redact(argv: list[str], password: str) -> str:
     shown = [("*" * 8) if password and a == password else a for a in argv]
     return " ".join(shlex.quote(a) for a in shown)
+
+
+def _check_library(library: Path) -> None:
+    """Problems with the library that would make any install fail."""
+    if not library.is_dir():
+        raise SteamError(f"Steam library {library} does not exist")
+    if not os.access(library, os.W_OK):
+        raise SteamError(
+            f"Steam library {library} is not writable by the manager. "
+            "It must be mounted read-write.")
 
 
 def is_installed(game_dir: Path, executable: str) -> bool:

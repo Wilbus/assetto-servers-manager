@@ -1,0 +1,8 @@
+# Everything needed to run the test suite in a host virtualenv:
+#     scripts/test.sh
+-r manager/requirements.txt
+pytest==8.3.4
+httpx==0.28.1
+playwright==1.49.1
+pytest-playwright==0.6.2
+ruff==0.8.6
