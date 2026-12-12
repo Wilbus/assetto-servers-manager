@@ -323,6 +323,57 @@ def wine_debug(launcher: dict) -> str:
     return WINE_DEBUG.get(choice, WINE_DEBUG["off"])
 
 
+# The server's log channels ("loggers"), as named in AssettoCorsaEVOServer.exe.
+# Each can be given its own level. All of these are accepted on the command line
+# (tested on 0.10.1); the client-side ones (rendering, audio, input, editor) are
+# simply silent on a dedicated server.
+LOG_CHANNELS = [
+    "gameplay", "server", "network", "traffic", "messages", "backend", "others",
+    "platformCore", "platformClient", "physics", "replay", "dataUtils", "crash",
+    "plastic", "rendering", "audio", "input", "editor",
+]
+# Levels, most verbose first. The server takes one flag per level naming every
+# channel at it, comma-separated: -log_debug=server,network -log_trace=gameplay.
+# Repeating a flag does not add channels: the last one wins. "default" passes
+# nothing, leaving the channel at the server's own level (Info).
+LOG_LEVELS = ["default", "trace", "debug", "info", "warning", "error", "critical",
+              "off"]
+# Gameplay is at Debug unless set otherwise: lap verdicts are Debug lines, and the
+# manager's Players list needs them to mark invalid laps.
+LOG_DEFAULTS = {"gameplay": "debug"}
+
+
+def log_level_key(channel: str) -> str:
+    """Where a channel's level is kept under "Debug": GameplayLog, ServerLog..."""
+    return f"{channel[0].upper()}{channel[1:]}Log"
+
+
+def default_level(channel: str) -> str:
+    """A channel's level when the config does not set one."""
+    return LOG_DEFAULTS.get(channel, "default")
+
+
+def log_levels(launcher: dict) -> dict[str, str]:
+    """Every channel's level. Like WINEDEBUG, levels come from LOG_LEVELS and are
+    never copied from the file's text: an unknown value means the default."""
+    debug = launcher.get("Debug", {})
+    levels = {}
+    for channel in LOG_CHANNELS:
+        level = debug.get(log_level_key(channel))
+        levels[channel] = level if level in LOG_LEVELS else default_level(channel)
+    return levels
+
+
+def log_flags(launcher: dict) -> list[str]:
+    """The -log_<level>=<channels> arguments, one per level in use."""
+    by_level: dict[str, list[str]] = {}
+    for channel, level in log_levels(launcher).items():
+        if level != "default":
+            by_level.setdefault(level, []).append(channel)
+    return [f"-log_{level}={','.join(by_level[level])}"
+            for level in LOG_LEVELS if level in by_level]
+
+
 def build_launch_args(launcher: dict, level: int = 9,
                       game_dir: str | Path | None = None) -> list[str]:
     """The argv tail for AssettoCorsaEVOServer.exe: [-serverconfig, blob, ...]."""
@@ -331,6 +382,7 @@ def build_launch_args(launcher: dict, level: int = 9,
         args += [f"-{name}", encode_blob(doc, level)]
     if launcher.get("Debug", {}).get("CrashDumps"):
         args.append("-veh_crashdumps")  # the server's own "dump every exception"
+    args += log_flags(launcher)
     return args
 
 

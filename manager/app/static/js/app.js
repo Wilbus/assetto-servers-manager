@@ -70,6 +70,29 @@
     ok.focus();
   });
 
+  // -- players dialog -------------------------------------------------------
+  //
+  // A card's Players button swaps the list into the dialog; open it once the
+  // list has landed. Closing it empties it, which also stops the list's polling:
+  // HTMX does not poll an element that has left the page.
+
+  const playersDialog = document.getElementById('players-dialog');
+  if (playersDialog) {
+    document.addEventListener('htmx:afterSwap', function (event) {
+      if (event.detail.target.id === 'players-dialog-body' && !playersDialog.open) {
+        playersDialog.showModal();
+      }
+    });
+    playersDialog.addEventListener('close', function () {
+      document.getElementById('players-dialog-body').replaceChildren();
+    });
+    // The dialog has no padding of its own, so a click landing on it directly
+    // is a click on the backdrop.
+    playersDialog.addEventListener('click', function (event) {
+      if (event.target === playersDialog) playersDialog.close();
+    });
+  }
+
   // -- uploads --------------------------------------------------------------
 
   document.addEventListener('htmx:xhr:progress', function (event) {

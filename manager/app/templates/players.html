@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% from "components/ui.html" import icon %}
+{% block title %}Players · {{ instance.name }}{% endblock %}
+{% block content %}
+{# The Players list as a page of its own: where the card's button goes without
+   JavaScript. With it, the button opens the same list in a dialog instead. #}
+<div class="page-head">
+  <div>
+    <a class="back-link" href="/">{{ icon('back') }} Servers</a>
+    <h1>Players</h1>
+    <p class="subtitle mono">{{ instance.id }} · {{ instance.adapter.display_name }}</p>
+  </div>
+</div>
+<section class="card">{% include "_players.html" %}</section>
+{% endblock %}

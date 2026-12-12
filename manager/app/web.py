@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
 from functools import cache
 from pathlib import Path
 from typing import Annotated
@@ -25,6 +26,7 @@ from itsdangerous import BadSignature, URLSafeSerializer
 
 from .instances import Instance
 from .services import Services
+from .util.text import format_duration, format_lap
 
 HERE = Path(__file__).resolve().parent
 STATIC_DIR = HERE / "static"
@@ -52,6 +54,16 @@ def asset(path: str) -> str:
 
 
 templates.env.globals["asset"] = asset
+
+
+def _connected_for(since: datetime | None) -> str:
+    if since is None:
+        return "—"
+    return format_duration((datetime.now(timezone.utc) - since).total_seconds())
+
+
+templates.env.filters["lap"] = format_lap
+templates.env.filters["connected_for"] = _connected_for
 
 
 # -- dependencies ------------------------------------------------------------- #

@@ -8,14 +8,17 @@ restart a non-event -- servers keep running, and the UI picks them straight back
 from __future__ import annotations
 
 import codecs
+import math
 import re
 import threading
 from collections.abc import Iterator
 from contextlib import suppress
 from dataclasses import dataclass
+from datetime import datetime
 
 import docker
 from docker.errors import APIError, ImageNotFound, NotFound
+from docker.types import LogConfig
 
 from .config import Settings
 from .games import GameAdapter
@@ -29,6 +32,21 @@ LABEL_GAME = "acevo.game"
 # Where an instance's materialised mods appear inside its container. The
 # entrypoint links this into the wine prefix; both sides must agree on it.
 MODS_BIND = "/mods"
+
+# A server's log cap is split across this many files: Docker deletes the oldest
+# whole file when the newest fills, so more files means less lost at a time.
+LOG_FILES = 5
+
+
+def log_config(instance: Instance) -> dict[str, str]:
+    """json-file options capping an instance's container log at its log_max_mb.
+
+    The values are strings because that is how Docker reports them back in
+    HostConfig.LogConfig.Config, which _stale() compares against.
+    """
+    per_file = math.ceil(instance.log_max_mb / LOG_FILES)
+    return {"max-size": f"{per_file}m", "max-file": str(LOG_FILES)}
+
 
 # `docker ps` summary text, e.g. "Exited (137) 2 hours ago", "Up 5 min (healthy)".
 _EXITED = re.compile(r"Exited \((-?\d+)\)")
@@ -44,7 +62,7 @@ class Status:
     exists: bool
     state: str          # running | exited | created | missing | ...
     health: str | None
-    started_at: str | None
+    started_at: datetime | None     # this run's start; only status() fills it
     exit_code: int | None
     container_id: str | None
 
@@ -127,7 +145,7 @@ class DockerController:
             exists=True,
             state=attrs.get("Status", container.status),
             health=(attrs.get("Health") or {}).get("Status"),
-            started_at=attrs.get("StartedAt"),
+            started_at=_parse_docker_time(attrs.get("StartedAt")),
             exit_code=attrs.get("ExitCode"),
             container_id=container.short_id,
         )
@@ -167,7 +185,7 @@ class DockerController:
             existing.remove(force=True)
 
         host_game_dir = self.store.host_game_dir(instance)
-        image = self.settings.server_image or adapter.image
+        image = self._image_name(instance)
 
         # Host networking, not published ports. Going through Docker's NAT
         # (docker-proxy) breaks the AC EVO backend's UDP reachability probe: the
@@ -209,6 +227,9 @@ class DockerController:
                 },
                 restart_policy={"Name": "unless-stopped"} if instance.autostart
                 else {"Name": "no"},
+                # Without a cap the log grows until the disk is full.
+                log_config=LogConfig(type=LogConfig.types.JSON,
+                                     config=log_config(instance)),
                 stop_signal="SIGTERM",
                 # No stop_timeout here: docker-py rejects it on create. The grace
                 # period is passed explicitly to container.stop() instead.
@@ -241,7 +262,7 @@ class DockerController:
     def restart(self, instance: Instance, cfg: dict) -> None:
         """Apply a config edit. The entrypoint regenerates launch arguments on every
         start, and mods are read from a bind mount, so a plain restart is enough --
-        unless the ports or mounts moved, which are baked in at create time."""
+        unless something baked in at create time changed (see _stale)."""
         container = self.find(instance)
         if container is None:
             self.start(instance, cfg)
@@ -264,34 +285,62 @@ class DockerController:
         except APIError as exc:
             raise DockerError(_explain(exc)) from exc
 
-    def needs_recreate(self, instance: Instance, cfg: dict) -> bool:
+    def needs_recreate(self, instance: Instance, cfg: dict) -> str | None:
+        """Why the container must be recreated rather than restarted, or None."""
         container = self.find(instance)
-        return container is not None and self._stale(container, instance, cfg)
+        return None if container is None else self._stale(container, instance, cfg)
 
-    def _stale(self, container, instance: Instance, cfg: dict) -> bool:
-        """Whether the container must be rebuilt rather than merely restarted."""
+    def _stale(self, container, instance: Instance, cfg: dict) -> str | None:
+        """Why the container must be rebuilt rather than merely restarted, as a
+        clause for "recreated because ...", or None when a restart will do.
+        Everything checked here is fixed when a container is created."""
         host_config = container.attrs.get("HostConfig", {})
 
-        # Mounts are fixed at create time, so a container made before the mods
-        # mount existed can never see /mods however often it is restarted.
+        # A container made before the mods mount existed can never see /mods
+        # however often it is restarted.
         binds = {mount.get("Destination")
                  for mount in container.attrs.get("Mounts", [])}
         if MODS_BIND not in binds:
-            return True
+            return "it has no mods folder mounted"
 
-        running_host_net = host_config.get("NetworkMode") == "host"
+        # Only the options log_config() sets: the daemon adds its own log-opts
+        # defaults (daemon.json) to a container's config when creating it.
+        logging = host_config.get("LogConfig") or {}
+        options = logging.get("Config") or {}
+        if logging.get("Type") != LogConfig.types.JSON or any(
+                options.get(key) != value
+                for key, value in log_config(instance).items()):
+            return "its log size limit changed"
+
+        # A rebuilt server image brings a new entrypoint and launch-argument
+        # builder (new log channels, say), which a restart would not pick up.
+        image = self._image_id(instance)
+        if image is not None and container.attrs.get("Image") not in (None, image):
+            return "the server image was rebuilt"
+
         wants_host_net = instance.network_mode == "host"
-
-        if running_host_net != wants_host_net:
-            return True  # switching modes always needs a new container
+        if (host_config.get("NetworkMode") == "host") != wants_host_net:
+            return "its network mode changed"
         if wants_host_net:
             # Nothing is published in host mode, so a port edit only needs a
             # restart: the entrypoint regenerates the args and the game rebinds.
-            return False
+            return None
 
-        current = set((host_config.get("PortBindings") or {}).keys())
-        wanted = {spec.key for spec in instance.adapter.ports(cfg)}
-        return current != wanted
+        published = set((host_config.get("PortBindings") or {}).keys())
+        if published != {spec.key for spec in instance.adapter.ports(cfg)}:
+            return "its ports changed"
+        return None
+
+    def _image_name(self, instance: Instance) -> str:
+        return self.settings.server_image or instance.adapter.image
+
+    def _image_id(self, instance: Instance) -> str | None:
+        """The id of the image a new container for this instance would get, or
+        None when it cannot be told (then the image is not a reason to recreate)."""
+        try:
+            return self.client.images.get(self._image_name(instance)).id
+        except (ImageNotFound, APIError, DockerError):
+            return None
 
     def host_port_conflicts(self, instance: Instance, cfg: dict) -> list[str]:
         """Ports wanted by this config that another *container* already holds.
@@ -330,10 +379,15 @@ class DockerController:
 
     # -- logs ----------------------------------------------------------------
 
-    def follow(self, instance: Instance, tail: int = 200) -> LogFollow:
-        """Live log lines for SSE: the last `tail` lines, then new ones until
-        the container stops or the follower is closed."""
-        return LogFollow(self, instance, tail)
+    def follow(self, instance: Instance, tail: int = 200,
+               since: datetime | None = None) -> LogFollow:
+        """Live log lines: the last `tail` lines, then new ones until the
+        container stops or the follower is closed.
+
+        With `since`, every line from that moment instead of a tail: the roster
+        passes the container's start time to replay the current run in full.
+        """
+        return LogFollow(self, instance, tail, since)
 
 
 class LogFollow:
@@ -348,10 +402,11 @@ class LogFollow:
     """
 
     def __init__(self, controller: DockerController, instance: Instance,
-                 tail: int) -> None:
+                 tail: int, since: datetime | None = None) -> None:
         self._controller = controller
         self._instance = instance
         self._tail = tail
+        self._since = since
         self._lock = threading.Lock()
         self._stream = None
         self._closed = False
@@ -370,7 +425,12 @@ class LogFollow:
             if container is None:
                 yield "(no container yet — press Start)"
                 return
-            stream = container.logs(stream=True, follow=True, tail=self._tail)
+            if self._since is not None:
+                # A float: docker-py truncates a datetime to whole seconds.
+                stream = container.logs(stream=True, follow=True,
+                                        since=self._since.timestamp())
+            else:
+                stream = container.logs(stream=True, follow=True, tail=self._tail)
         except (APIError, DockerError) as exc:
             yield f"(could not read logs: {exc})"
             return
@@ -398,6 +458,23 @@ class LogFollow:
                 yield f"(log stream ended: {exc})"
         finally:
             self.close()
+
+
+def _parse_docker_time(value: str | None) -> datetime | None:
+    """Docker's RFC 3339 timestamps carry nanoseconds, which datetime cannot
+    hold: trim the fraction to microseconds before parsing."""
+    if not value or value.startswith("0001-"):  # the zero time: never started
+        return None
+    match = re.match(r"^(.*?T\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|[+-]\d\d:\d\d)$", value)
+    if not match:
+        return None
+    base, fraction, zone = match.groups()
+    micro = f".{(fraction or '0')[:6].ljust(6, '0')}"
+    zone = "+00:00" if zone == "Z" else zone
+    try:
+        return datetime.fromisoformat(base + micro + zone)
+    except ValueError:
+        return None
 
 
 def _explain(exc: APIError) -> str:

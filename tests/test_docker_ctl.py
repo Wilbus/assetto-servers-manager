@@ -1,0 +1,142 @@
+"""DockerController pieces that need no daemon: the log cap a container is made
+with, why a container must be recreated, and reading its start time."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from types import SimpleNamespace
+
+import pytest
+
+from app.docker_ctl import MODS_BIND, DockerController, _parse_docker_time, log_config
+from app.instances import Instance
+from fakes import StubDockerClient
+
+CFG = {"Server": {"TcpPort": 9700, "UdpPort": 9700, "HttpPort": 9800}}
+
+
+def instance(log_max_mb: int = 250, network_mode: str = "host") -> Instance:
+    return Instance(id="x", name="x", game="acevo", created="",
+                    network_mode=network_mode, log_max_mb=log_max_mb)
+
+
+def json_file(max_size: str, max_file: str = "5", **extra: str) -> dict:
+    return {"Type": "json-file",
+            "Config": {"max-size": max_size, "max-file": max_file, **extra}}
+
+
+def container(logging: dict | None = None, *, network_mode: str = "host",
+              image: str = StubDockerClient.IMAGE, mods: bool = True):
+    """A container as inspect describes it. By default it matches instance()."""
+    host_config = {"NetworkMode": network_mode, "PortBindings": {},
+                   "LogConfig": json_file("50m") if logging is None else logging}
+    if network_mode != "host":
+        host_config["PortBindings"] = {
+            spec.key: [{"HostPort": str(spec.port)}]
+            for spec in instance(network_mode=network_mode).adapter.ports(CFG)}
+    return SimpleNamespace(attrs={
+        "HostConfig": host_config, "Image": image,
+        "Mounts": [{"Destination": MODS_BIND}] if mods else []})
+
+
+def recreate_reason(settings, box, inst: Instance,
+                    image_id: str | None = StubDockerClient.IMAGE) -> str | None:
+    ctl = DockerController(settings, store=None)
+    ctl._client = StubDockerClient(image_id=image_id)
+    ctl.find = lambda _instance: box
+    return ctl.needs_recreate(inst, CFG)
+
+
+@pytest.mark.parametrize("mb, size", [(250, "50m"), (12, "3m"), (10, "2m"),
+                                      (100_000, "20000m")])
+def test_log_cap_is_split_across_five_files(mb: int, size: str) -> None:
+    assert log_config(instance(mb)) == {"max-size": size, "max-file": "5"}
+
+
+@pytest.mark.parametrize("network_mode", ["host", "bridge"])
+def test_a_matching_container_is_only_restarted(settings, network_mode) -> None:
+    box = container(network_mode=network_mode)
+    assert recreate_reason(settings, box, instance(network_mode=network_mode)) is None
+
+
+def test_log_options_the_daemon_adds_are_no_reason_to_recreate(settings) -> None:
+    # The daemon merges its own log-opts (daemon.json) into the container's.
+    box = container(json_file("50m", compress="true", mode="non-blocking"))
+    assert recreate_reason(settings, box, instance()) is None
+
+
+@pytest.mark.parametrize("network_mode", ["host", "bridge"])
+@pytest.mark.parametrize("logging", [
+    {"Type": "json-file", "Config": {}},     # every container made before the cap
+    json_file("20m"),                        # the limit was changed
+    json_file("50m", max_file="3"),
+    {"Type": "local", "Config": {"max-size": "50m", "max-file": "5"}},
+    {},
+])
+def test_a_different_log_cap_means_recreate(settings, network_mode, logging) -> None:
+    box = container(logging, network_mode=network_mode)
+    assert recreate_reason(settings, box, instance(network_mode=network_mode)) == \
+        "its log size limit changed"
+
+
+def test_a_rebuilt_server_image_means_recreate(settings) -> None:
+    # The launch flags are built inside the server image: a restart would keep
+    # the container on the old one.
+    box = container(image="sha256:before-the-rebuild")
+    assert recreate_reason(settings, box, instance()) == "the server image was rebuilt"
+
+
+def test_an_unknown_image_is_no_reason_to_recreate(settings) -> None:
+    box = container(image="sha256:before-the-rebuild")
+    assert recreate_reason(settings, box, instance(), image_id=None) is None
+
+
+def test_each_reason_is_named(settings) -> None:
+    assert recreate_reason(settings, container(mods=False), instance()) == \
+        "it has no mods folder mounted"
+    assert recreate_reason(settings, container(network_mode="bridge"), instance()) == \
+        "its network mode changed"
+    box = container(network_mode="bridge")
+    box.attrs["HostConfig"]["PortBindings"] = {"9999/tcp": [{"HostPort": "9999"}]}
+    assert recreate_reason(settings, box, instance(network_mode="bridge")) == \
+        "its ports changed"
+
+
+def test_no_container_needs_no_recreate(settings) -> None:
+    assert recreate_reason(settings, None, instance()) is None
+
+
+def test_containers_are_created_with_the_instance_log_cap(services, new_instance) -> None:
+    inst = new_instance()
+    inst.log_max_mb = 12
+    client = StubDockerClient()
+    controller = DockerController(services.settings, services.store)
+    controller._client = client
+    controller.create(inst, services.store.load_config(inst))
+    logging = client.created["log_config"]
+    assert logging["Type"] == "json-file"
+    assert logging["Config"] == {"max-size": "3m", "max-file": "5"}
+
+
+@pytest.mark.parametrize("value, expected", [
+    ("2026-12-12T08:02:35.382489864Z",
+     datetime(2026, 12, 12, 8, 2, 35, 382489, tzinfo=timezone.utc)),
+    ("2026-12-12T08:02:35Z", datetime(2026, 12, 12, 8, 2, 35, tzinfo=timezone.utc)),
+    ("2026-12-12T09:02:35.5+01:00",
+     datetime(2026, 12, 12, 8, 2, 35, 500000, tzinfo=timezone.utc)),
+    ("0001-01-01T00:00:00Z", None),   # never started
+    ("", None),
+    (None, None),
+    ("yesterday", None),
+])
+def test_docker_times_parse(value, expected) -> None:
+    assert _parse_docker_time(value) == expected
+
+
+def test_status_carries_the_start_time(settings) -> None:
+    controller = DockerController(settings, store=None)
+    box = SimpleNamespace(short_id="abc123", status="running", attrs={"State": {
+        "Status": "running", "StartedAt": "2026-12-12T08:02:35.382489864Z"}})
+    controller.find = lambda _instance: box
+    assert controller.status(instance()).started_at == datetime(
+        2026, 12, 12, 8, 2, 35, 382489, tzinfo=timezone.utc)

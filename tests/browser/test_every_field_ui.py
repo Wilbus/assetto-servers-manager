@@ -14,6 +14,7 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import expect
 
+import acevo_args
 from app.util.dotpath import get_path
 
 MODE = "Event.SelectedSessionTypeValue"
@@ -38,10 +39,14 @@ LISTING = "MultiplayerServerListSessionType_"
 WEATHER = "GameModeSelectionWeatherType_"
 BEHAVIOUR = "GameModeSelectionWeatherBehaviour_"
 
+# Every level but "default", gameplay's first being Trace (it starts at Debug).
+LEVELS = [level for level in acevo_args.LOG_LEVELS if level != "default"]
+
 # name -> (first edit, second edit). Passwords carry quotes and markup on
 # purpose: they are echoed back into value="..." attributes.
 COMMON = {
     "display_name": ("First Name", "Bob's <second> name"),
+    "log_max_mb": (500, 1000),
     "Server.ServerName": ("Server One", 'Server "Two" & co'),
     "Server.MaxPlayers": (20, 24),
     "Server.SelectedServerTypeValue": (LISTING + "UNRANKED", LISTING + "BOTH"),
@@ -58,6 +63,11 @@ COMMON = {
     "Event.SelectedInitialGripValue": ("InitialGrip_FAST", "InitialGrip_OPTIMUM"),
     "Debug.CrashDumps": (True, False),
     "Debug.WineDebug": ("errors", "exceptions"),
+    # One level per log channel. Unsaved, gameplay shows Debug and every other
+    # channel "default"; neighbouring channels get different levels each round.
+    **{f"Debug.{acevo_args.log_level_key(channel)}": (
+        LEVELS[i % len(LEVELS)], LEVELS[(i + 3) % len(LEVELS)])
+       for i, channel in enumerate(acevo_args.LOG_CHANNELS)},
 }
 
 
@@ -141,6 +151,8 @@ def stored(services, instance, name: str):
     cfg = services.store.load_config(instance)
     if name == "display_name":
         return services.store.get(instance.id).name
+    if name == "log_max_mb":
+        return services.store.get(instance.id).log_max_mb
     if name.startswith(("car:", "ballast.", "restrictor.")):
         kind, car_id = name.split(":" if name.startswith("car:") else ".", 1)
         car = next(c for c in cfg["Event"]["Cars"] if c["name"] == car_id)

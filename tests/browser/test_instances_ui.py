@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from playwright.sync_api import expect
 
-from conftest import POLL_WAIT
+from conftest import POLL_WAIT, UI
+from helpers import AVA, CAR_A, CAR_B, MID, join_line, wait_for
 
 
 def card(page, instance):
@@ -124,3 +125,60 @@ def test_toasts_can_be_dismissed(signed_in, new_instance) -> None:
 def test_unknown_instance_page(signed_in) -> None:
     page = signed_in.goto("/instances/nope/edit")
     expect(page.get_by_test_id("error-page")).to_contain_text("No such instance")
+
+
+def test_players_dialog_lists_who_is_on(signed_in, services, new_instance, docker,
+                                        game_server) -> None:
+    instance = new_instance("Practice", http_port=game_server.port)
+    docker.logs[instance.id] = [join_line("Ava Racer", AVA, CAR_A),
+                                join_line("mid night", MID, CAR_B)]
+    docker.set_state(instance, "running")
+    game_server.clients = 2
+    # The live server runs without lifespan, so start following by hand.
+    services.roster.sync()
+    wait_for(lambda: services.roster.snapshot(instance) is not None)
+    try:
+        page = signed_in.goto("/")
+        signed_in.mark_page()
+        card(page, instance).get_by_test_id("players-btn").click()
+        dialog = page.get_by_test_id("players-dialog")
+        expect(dialog).to_be_visible()
+        expect(dialog.get_by_test_id("player")).to_have_count(2)
+        expect(dialog).to_contain_text("Ava Racer")
+        expect(dialog).to_contain_text("mid night")
+        expect(dialog.get_by_test_id("players-mismatch")).to_have_count(0)
+
+        # The list refreshes itself while open: the server now counts a third
+        # player the log has not named yet.
+        game_server.clients = 3
+        expect(dialog.get_by_test_id("players-mismatch")).to_be_visible(
+            timeout=POLL_WAIT)
+
+        dialog.get_by_test_id("players-close").click()
+        expect(dialog).to_be_hidden()
+        # Emptied, so nothing is left polling.
+        expect(page.locator("#players-dialog-body > *")).to_have_count(0)
+
+        # Opens again, and the backdrop closes it too.
+        card(page, instance).get_by_test_id("players-btn").click()
+        expect(dialog.get_by_test_id("player")).to_have_count(2)
+        page.mouse.click(5, 5)
+        expect(dialog).to_be_hidden()
+        signed_in.assert_not_reloaded()
+    finally:
+        services.roster.close()
+
+
+def test_players_page_without_javascript(browser, live, new_instance, docker) -> None:
+    instance = new_instance("Practice")
+    docker.set_state(instance, "exited")
+    context = browser.new_context(java_script_enabled=False)
+    try:
+        page = UI(context.new_page(), live.url).login()
+        page.locator(f'[data-instance="{instance.id}"] [data-testid="players-btn"]').click()
+        expect(page).to_have_url(live.url + f"/instances/{instance.id}/players")
+        expect(page.get_by_role("heading", name="Players")).to_be_visible()
+        expect(page.get_by_test_id("players-empty")).to_have_text(
+            "The server is not running.")
+    finally:
+        context.close()

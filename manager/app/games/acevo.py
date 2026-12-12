@@ -18,6 +18,7 @@ import acevo_args
 from ..mods import iter_packages
 from ..util.dotpath import set_path
 from . import kspkg
+from .acevo_log import AcEvoRoster
 from .base import Field, GameAdapter, PortSpec, register
 
 HERE = Path(__file__).resolve().parent
@@ -78,6 +79,19 @@ WINE_DEBUG_OPTIONS = [
     ("errors", "Errors"),
     ("exceptions", "Errors and exceptions (very noisy)"),
 ]
+
+# The same options for every channel in acevo_args.LOG_CHANNELS.
+LOG_LEVEL_OPTIONS = [(level, "Server default" if level == "default" else level.title())
+                     for level in acevo_args.LOG_LEVELS]
+LOG_CHANNEL_HELP = {
+    "gameplay": "Sessions and laps. Debug lets the Players list mark invalid laps.",
+    "server": "Connections, joins and leaves.",
+    "network": "The server's link to the game's online backend.",
+    "traffic": "Freeroam AI traffic.",
+    "messages": "Game messages between clients and the server.",
+    **dict.fromkeys(("rendering", "audio", "input", "editor"),
+                    "Client-side; silent on a dedicated server."),
+}
 
 # Which events file backs which game type.
 EVENTS_FILE = {
@@ -375,6 +389,11 @@ class AcEvoAdapter:
                   "Debug", help="For tracking down a crash. May cause lag."),
             Field("Debug.WineDebug", "Wine debug output", "select", "Debug",
                   options=WINE_DEBUG_OPTIONS, help="Written to the server's log."),
+            *(Field(f"Debug.{acevo_args.log_level_key(channel)}", channel, "select",
+                    "Logging", options=LOG_LEVEL_OPTIONS,
+                    default=acevo_args.default_level(channel),
+                    help=LOG_CHANNEL_HELP.get(channel, ""))
+              for channel in acevo_args.LOG_CHANNELS),
         ]
 
     def apply_form(self, cfg: dict, form: dict[str, list[str]]) -> dict:
@@ -633,6 +652,14 @@ class AcEvoAdapter:
         if isinstance(clients, bool) or not isinstance(clients, int) or clients < 0:
             return None
         return clients
+
+    def new_roster(self) -> AcEvoRoster:
+        return AcEvoRoster()
+
+    def has_laps(self, cfg: dict) -> bool:
+        """Whether this config's sessions are timed laps. Freeroam is not, so the
+        Players list leaves its lap columns out."""
+        return cfg.get("Event", {}).get("SelectedSessionTypeValue") != FREEROAM
 
     # -- edit form -----------------------------------------------------------
 

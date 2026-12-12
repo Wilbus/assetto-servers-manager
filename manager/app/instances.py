@@ -28,6 +28,33 @@ ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,38}[a-z0-9]$")
 # but it can never be "..", a hidden file or a path.
 LOOKUP_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 
+# How much console log Docker keeps per server, in MB. Without a cap a server's
+# log grows until the disk is full; Trace-level logging can get there fast.
+DEFAULT_LOG_MAX_MB = 250
+LOG_MAX_MB_RANGE = (10, 100_000)
+
+
+def parse_log_max_mb(raw) -> int:
+    """A log cap in MB, or ValueError saying why it is not one."""
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        raise ValueError(f"Log size limit must be a whole number of MB, "
+                         f"not {raw!r}") from None
+    low, high = LOG_MAX_MB_RANGE
+    if not low <= value <= high:
+        raise ValueError(f"Log size limit must be between {low} and {high} MB")
+    return value
+
+
+def _log_max_mb(raw) -> int:
+    """The saved cap, or the default for a server saved before it existed (or a
+    hand-edited value that is not one)."""
+    try:
+        return parse_log_max_mb(raw)
+    except ValueError:
+        return DEFAULT_LOG_MAX_MB
+
 
 class InstanceError(Exception):
     """A problem the user can fix, safe to render in the UI."""
@@ -49,6 +76,8 @@ class Instance:
     # backend's UDP reachability probe fails through Docker's NAT publishing --
     # see docker_ctl.create(). Bridge is kept for games that do not care.
     network_mode: str = "host"
+    # Docker's log cap for this server's container (see docker_ctl.log_config).
+    log_max_mb: int = DEFAULT_LOG_MAX_MB
     meta: dict = field(default_factory=dict)
 
     @property
@@ -64,6 +93,7 @@ class Instance:
             "autostart": self.autostart,
             "steam_library": self.steam_library,
             "network_mode": self.network_mode,
+            "log_max_mb": self.log_max_mb,
             **self.meta,
         }
 
@@ -114,6 +144,7 @@ class InstanceStore:
             autostart=bool(meta.get("autostart", False)),
             steam_library=meta.get("steam_library") or None,
             network_mode=meta.get("network_mode") or "host",
+            log_max_mb=_log_max_mb(meta.get("log_max_mb")),
             meta={k: v for k, v in meta.items() if k not in known},
         )
 

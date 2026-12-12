@@ -1,0 +1,80 @@
+[2026-12-12 03:17:37.322] [server] [info] Start Server Test Freeroam
+[2026-12-12 03:18:57.522] [network] [info] [ConnectionRequest] Connection with user 76561198000000001 was successful
+[2026-12-12 03:19:04.773] [server] [info] [C:1|G:0] [ServerVehicleSystem][a0a0a0a0a0a0a0a0-b0b0b0b0b0b0b0b0] Creating Car (Ava Racer	76561198000000001)
+[2026-12-12 03:19:04.773] [server] [info] assigning pit slot 0 competitor_id 76561198000000001a0a0a0a0a0a0a0a0-b0b0b0b0b0b0b0b0 car_number 0
+[2026-12-12 03:19:04.773] [server] [info] Car [a0a0a0a0a0a0a0a0-b0b0b0b0b0b0b0b0] #0 for driver Ava Racer [76561198000000001]
+[2026-12-12 03:19:25.399] [traffic] [info] Viewer 1 joined: spawn boost for 20s
+[2026-12-12 03:19:37.109] [server] [info] lastHeartbeat 120001 10000 10000
+[2026-12-12 03:21:37.110] [server] [info] lastHeartbeat 240002 10000 10000
+[2026-12-12 03:22:08.719] [network] [info] [ConnectionRequest] Connection with user 76561198000000002 was successful
+[2026-12-12 03:22:19.256] [server] [info] [C:2|G:0] [ServerVehicleSystem][a2a2a2a2a2a2a2a2-b2b2b2b2b2b2b2b2] Creating Car (mid night	76561198000000002)
+[2026-12-12 03:22:19.256] [server] [info] assigning pit slot 1 competitor_id 76561198000000002a2a2a2a2a2a2a2a2-b2b2b2b2b2b2b2b2 car_number 1
+[2026-12-12 03:22:19.256] [server] [info] Car [a2a2a2a2a2a2a2a2-b2b2b2b2b2b2b2b2] #1 for driver mid night [76561198000000002]
+[2026-12-12 03:22:19.256] [traffic] [info] Viewer 96 joined: spawn boost for 20s
+[2026-12-12 03:22:53.335] [server] [info] Client 2 closed the connection
+[2026-12-12 03:22:53.335] [server] [info] [C:2|G:0] [ServerVehicleSystem][a2a2a2a2a2a2a2a2-b2b2b2b2b2b2b2b2] Destroying Car(1) By ConnectionID (mid night	76561198000000002)
+[2026-12-12 03:22:53.335] [server] [info] [C:-1|G:18446744073709551615] [RemoteGameMode][a2a2a2a2a2a2a2a2-b2b2b2b2b2b2b2b2] disconnectCar
+[2026-12-12 03:23:07.623] [server] [info] purge players: 1 vs 2
+[2026-12-12 03:23:37.113] [server] [info] lastHeartbeat 360005 10000 10000
+[2026-12-12 03:25:37.118] [server] [info] lastHeartbeat 480010 10000 10000
+[2026-12-12 03:26:31.968] [network] [info] [ConnectionRequest] Connection with user 76561198000000003 was successful
+[2026-12-12 03:26:43.995] [server] [info] [C:3|G:0] [ServerVehicleSystem][a3a3a3a3a3a3a3a3-b3b3b3b3b3b3b3b3] Creating Car (Sam Drift	76561198000000003)
+[2026-12-12 03:26:43.995] [server] [info] assigning pit slot 1 competitor_id 76561198000000003a3a3a3a3a3a3a3a3-b3b3b3b3b3b3b3b3 car_number 1
+[2026-12-12 03:26:43.995] [server] [info] Car [a3a3a3a3a3a3a3a3-b3b3b3b3b3b3b3b3] #1 for driver Sam Drift [76561198000000003]
+[2026-12-12 03:26:43.995] [traffic] [info] Viewer 90 joined: spawn boost for 20s
+[2026-12-12 03:27:37.120] [server] [info] lastHeartbeat 600012 10000 10000
+[2026-12-12 03:29:37.122] [server] [info] lastHeartbeat 720014 10000 10000
+[2026-12-12 03:29:53.459] [server] [info] [C:1|G:0] [FreeRoamRemote] setConnectionGroup: new group: 1
+[2026-12-12 03:29:53.459] [server] [info] [C:1|G:0] [ServerVehicleSystem][a0a0a0a0a0a0a0a0-b0b0b0b0b0b0b0b0] setCarConnectionGroupId 1
+[2026-12-12 03:30:27.965] [server] [info] [C:1|G:1] [ServerVehicleSystem][a0a0a0a0a0a0a0a0-b0b0b0b0b0b0b0b0] Destroying Car(0) By ID (Ava Racer	76561198000000001)
+[2026-12-12 03:30:27.965] [server] [info] [C:1|G:1] [RemoteGameMode][a0a0a0a0a0a0a0a0-b0b0b0b0b0b0b0b0] disconnectCar
+[2026-12-12 03:30:27.966] [server] [info] [C:1|G:1] [ServerVehicleSystem][a1a1a1a1a1a1a1a1-b1b1b1b1b1b1b1b1] Creating Car (Ava Racer	76561198000000001)
+[2026-12-12 03:30:27.966] [server] [info] assigning pit slot 0 competitor_id 76561198000000001a1a1a1a1a1a1a1a1-b1b1b1b1b1b1b1b1 car_number 2
+[2026-12-12 03:30:27.966] [server] [info] Car [a1a1a1a1a1a1a1a1-b1b1b1b1b1b1b1b1] #2 for driver Ava Racer [76561198000000001]
+[2026-12-12 03:30:27.966] [traffic] [info] Viewer 66 joined: spawn boost for 20s
+[2026-12-12 03:30:37.673] [server] [info] purge players: 2 vs 3
+[2026-12-12 03:31:30.157] [server] [info] [C:1|G:1] [FreeRoamRemote] setConnectionGroup: new group: 0
+[2026-12-12 03:31:30.157] [server] [info] [C:1|G:1] [ServerVehicleSystem][a1a1a1a1a1a1a1a1-b1b1b1b1b1b1b1b1] setCarConnectionGroupId 0
+[2026-12-12 03:31:37.126] [server] [info] lastHeartbeat 840018 10000 10000
+[2026-12-12 03:33:37.126] [server] [info] lastHeartbeat 960018 10000 10000
+[2026-12-12 03:35:31.674] [server] [info] Client 1 closed the connection
+[2026-12-12 03:35:31.675] [server] [info] [C:1|G:0] [ServerVehicleSystem][a1a1a1a1a1a1a1a1-b1b1b1b1b1b1b1b1] Destroying Car(2) By ConnectionID (Ava Racer	76561198000000001)
+[2026-12-12 03:35:31.675] [server] [info] [C:1|G:0] [RemoteGameMode][a1a1a1a1a1a1a1a1-b1b1b1b1b1b1b1b1] disconnectCar
+[2026-12-12 03:35:37.131] [server] [info] lastHeartbeat 1080023 10000 10000
+[2026-12-12 03:35:37.713] [server] [info] purge players: 1 vs 2
+[2026-12-12 03:36:57.074] [network] [info] [ConnectionRequest] Connection with user 76561198000000001 was successful
+[2026-12-12 03:37:04.058] [server] [info] [C:9|G:0] [ServerVehicleSystem][a1a1a1a1a1a1a1a1-b1b1b1b1b1b1b1b1] Creating Car (Ava Racer	76561198000000001)
+[2026-12-12 03:37:04.058] [server] [info] assigning pit slot 0 competitor_id 76561198000000001a1a1a1a1a1a1a1a1-b1b1b1b1b1b1b1b1 car_number 0
+[2026-12-12 03:37:04.058] [server] [info] Car [a1a1a1a1a1a1a1a1-b1b1b1b1b1b1b1b1] #0 for driver Ava Racer [76561198000000001]
+[2026-12-12 03:37:04.058] [traffic] [info] Viewer 68 joined: spawn boost for 20s
+[2026-12-12 03:37:37.135] [server] [info] lastHeartbeat 1200028 10000 10000
+[2026-12-12 03:37:45.799] [server] [info] [C:9|G:0] [FreeRoamRemote] setConnectionGroup: new group: 2
+[2026-12-12 03:37:45.799] [server] [info] [C:9|G:0] [ServerVehicleSystem][a1a1a1a1a1a1a1a1-b1b1b1b1b1b1b1b1] setCarConnectionGroupId 2
+[2026-12-12 03:38:09.387] [server] [info] [C:9|G:2] [FreeRoamRemote] setConnectionGroup: new group: 0
+[2026-12-12 03:38:09.387] [server] [info] [C:9|G:2] [ServerVehicleSystem][a1a1a1a1a1a1a1a1-b1b1b1b1b1b1b1b1] setCarConnectionGroupId 0
+[entrypoint] server exited with status 3
+[entrypoint] linked /home/wineuser/.wine/drive_c/users/wineuser/Saved Games/ACE-Server/mods -> /mods (0 file(s))
+[entrypoint] generating launch arguments from /config/server_launcher.json
+[entrypoint] starting AssettoCorsaEVOServer.exe
+[2026-12-12 03:39:52.036] [gameplay] [info] loading season Free Roam
+[2026-12-12 03:39:52.039] [server] [info] Start Server Test Freeroam
+[2026-12-12 03:40:17.795] [network] [info] [ConnectionRequest] Connection with user 76561198000000001 was successful
+[2026-12-12 03:40:24.926] [server] [info] [C:1|G:0] [ServerVehicleSystem][a1a1a1a1a1a1a1a1-b1b1b1b1b1b1b1b1] Creating Car (Ava Racer	76561198000000001)
+[2026-12-12 03:40:24.926] [server] [info] assigning pit slot 0 competitor_id 76561198000000001a1a1a1a1a1a1a1a1-b1b1b1b1b1b1b1b1 car_number 0
+[2026-12-12 03:40:24.926] [server] [info] Car [a1a1a1a1a1a1a1a1-b1b1b1b1b1b1b1b1] #0 for driver Ava Racer [76561198000000001]
+[2026-12-12 03:40:49.033] [traffic] [info] Viewer 1 joined: spawn boost for 20s
+[2026-12-12 03:41:09.329] [server] [info] [C:1|G:0] [FreeRoamRemote] setConnectionGroup: new group: 1
+[2026-12-12 03:41:09.329] [server] [info] [C:1|G:0] [ServerVehicleSystem][a1a1a1a1a1a1a1a1-b1b1b1b1b1b1b1b1] setCarConnectionGroupId 1
+[2026-12-12 03:41:24.161] [network] [info] [ConnectionRequest] Connection with user 76561198000000003 was successful
+[2026-12-12 03:41:31.518] [server] [info] [C:1|G:1] [FreeRoamRemote] setConnectionGroup: new group: 0
+[2026-12-12 03:41:31.518] [server] [info] [C:1|G:1] [ServerVehicleSystem][a1a1a1a1a1a1a1a1-b1b1b1b1b1b1b1b1] setCarConnectionGroupId 0
+[2026-12-12 03:41:36.226] [server] [info] [C:2|G:0] [ServerVehicleSystem][a4a4a4a4a4a4a4a4-b4b4b4b4b4b4b4b4] Creating Car (Sam Drift	76561198000000003)
+[2026-12-12 03:41:36.226] [server] [info] assigning pit slot 1 competitor_id 76561198000000003a4a4a4a4a4a4a4a4-b4b4b4b4b4b4b4b4 car_number 1
+[2026-12-12 03:41:36.226] [server] [info] Car [a4a4a4a4a4a4a4a4-b4b4b4b4b4b4b4b4] #1 for driver Sam Drift [76561198000000003]
+[2026-12-12 03:41:36.227] [traffic] [info] Viewer 36 joined: spawn boost for 20s
+[2026-12-12 03:41:51.832] [server] [info] lastHeartbeat 120002 10000 10000
+[2026-12-12 03:43:51.836] [server] [info] lastHeartbeat 240007 10000 10000
+[2026-12-12 03:45:51.841] [server] [info] lastHeartbeat 360011 10000 10000
+[2026-12-12 03:47:51.846] [server] [info] lastHeartbeat 480016 10000 10000
+[2026-12-12 03:49:51.848] [server] [info] lastHeartbeat 600018 10000 10000
+[2026-12-12 03:51:51.853] [server] [info] lastHeartbeat 720023 10000 10000

@@ -1,0 +1,285 @@
+[2026-12-12 08:50:13.344] [network] [info] Outbound msg to backend: type.googleapis.com/MultiplayerServerListRequestUpdateServer (Success: true)
+[2026-12-12 08:50:20.505] [server] [info] New connection received 572
+[2026-12-12 08:50:20.505] [server] [info] Alive connections: 1
+[2026-12-12 08:50:20.992] [server] [info] connection closed 7 due to not established conn
+[2026-12-12 08:50:20.992] [server] [info] Removing dead connection 7
+[2026-12-12 08:50:20.992] [server] [info] Alive connections: 0
+[2026-12-12 08:50:21.505] [network] [info] Outbound msg to backend: type.googleapis.com/MultiplayerServerListRequestUpdateServer (Success: true)
+[2026-12-12 08:50:24.839] [server] [info] lastHeartbeat 479764 10001 10001
+[2026-12-12 08:50:24.840] [network] [info] Outbound msg to backend: type.googleapis.com/BackendHeartbeat (Success: true)
+[2026-12-12 08:50:25.868] [server] [info] purge players: 0 vs 1
+[2026-12-12 08:50:26.378] [network] [info] Outbound msg to backend: type.googleapis.com/MultiplayerServerListRequestUpdateServer (Success: true)
+[2026-12-12 08:51:15.171] [server] [info] New connection received 572
+[2026-12-12 08:51:15.171] [server] [info] Alive connections: 1
+[2026-12-12 08:51:15.657] [server] [info] connection closed 8 due to not established conn
+[2026-12-12 08:51:15.657] [server] [info] Removing dead connection 8
+[2026-12-12 08:51:15.657] [server] [info] Alive connections: 0
+[2026-12-12 08:51:16.169] [network] [info] Outbound msg to backend: type.googleapis.com/MultiplayerServerListRequestUpdateServer (Success: true)
+[2026-12-12 08:52:24.840] [server] [info] lastHeartbeat 599570 10001 10001
+[2026-12-12 08:52:24.849] [network] [info] Outbound msg to backend: type.googleapis.com/BackendHeartbeat (Success: true)
+[2026-12-12 08:52:56.085] [server] [info] New connection received 572
+[2026-12-12 08:52:56.085] [server] [info] Alive connections: 1
+[2026-12-12 08:52:56.580] [server] [info] connection closed 9 due to not established conn
+[2026-12-12 08:52:56.580] [server] [info] Removing dead connection 9
+[2026-12-12 08:52:56.581] [server] [info] Alive connections: 0
+[2026-12-12 08:52:57.093] [network] [info] Outbound msg to backend: type.googleapis.com/MultiplayerServerListRequestUpdateServer (Success: true)
+[2026-12-12 08:53:31.932] [server] [info] New connection received 572
+[2026-12-12 08:53:31.932] [server] [info] Alive connections: 1
+[2026-12-12 08:53:32.422] [server] [info] connection closed 10 due to not established conn
+[2026-12-12 08:53:32.422] [server] [info] Removing dead connection 10
+[2026-12-12 08:53:32.423] [server] [info] Alive connections: 0
+[2026-12-12 08:53:32.935] [network] [info] Outbound msg to backend: type.googleapis.com/MultiplayerServerListRequestUpdateServer (Success: true)
+[2026-12-12 08:54:24.841] [server] [info] lastHeartbeat 719925 10001 10001
+[2026-12-12 08:54:24.841] [network] [info] Outbound msg to backend: type.googleapis.com/BackendHeartbeat (Success: true)
+[2026-12-12 08:54:41.309] [server] [info] New connection received 572
+[2026-12-12 08:54:41.309] [server] [info] Alive connections: 1
+[2026-12-12 08:54:41.310] [network] [info] [ConnectionRequest] Connection with user 76561198000000001 was successful
+[2026-12-12 08:54:41.816] [network] [info] Outbound msg to backend: type.googleapis.com/MultiplayerServerListRequestUpdateServer (Success: true)
+[2026-12-12 08:54:42.317] [server] [info] [C:11|G:0] [ServerVehicleSystem][a5a5a5a5a5a5a5a5-b5b5b5b5b5b5b5b5] Creating Car (Ava Racer	76561198000000001)
+[2026-12-12 08:54:42.317] [gameplay] [debug] searchForSlot a5a5a5a5a5a5a5a5-b5b5b5b5b5b5b5b5 p: 0
+[2026-12-12 08:54:42.317] [server] [info] assigning pit slot 0 competitor_id 76561198000000001a5a5a5a5a5a5a5a5-b5b5b5b5b5b5b5b5 car_number 0
+[2026-12-12 08:54:42.317] [server] [info] Car [a5a5a5a5a5a5a5a5-b5b5b5b5b5b5b5b5] #0 for driver Ava Racer [76561198000000001]
+[2026-12-12 08:54:43.823] [network] [info] Outbound msg to backend: type.googleapis.com/MultiplayerServerListRequestUpdateServer (Success: true)
+[2026-12-12 08:54:49.138] [gameplay] [debug] Teleporting a5a5a5a5a5a5a5a5-b5b5b5b5b5b5b5b5 to StartingPositionType_Pit 0
+[2026-12-12 08:54:49.145] [gameplay] [debug] [Leaderboard]: lines {
+  car_id {
+    a: 11936128518282651045
+    b: 13093571283691877813
+  }
+  car_state {
+    last_lap {
+    }
+    best_personal_lap {
+    }
+    current_flags: 1
+  }
+  is_connected: true
+}
+
+[2026-12-12 08:54:57.583] [gameplay] [debug] changing session phase 0 -> 10
+[2026-12-12 08:54:57.591] [gameplay] [debug] [Leaderboard]: lines {
+  car_id {
+    a: 11936128518282651045
+    b: 13093571283691877813
+  }
+  car_state {
+    last_split_id: -1
+    last_lap {
+    }
+    best_personal_lap {
+    }
+    current_flags: 1
+  }
+  is_connected: true
+}
+
+[2026-12-12 08:56:03.758] [server] [info] New connection received 576
+[2026-12-12 08:56:03.758] [server] [info] Alive connections: 2
+[2026-12-12 08:56:04.264] [network] [info] Outbound msg to backend: type.googleapis.com/MultiplayerServerListRequestUpdateServer (Success: true)
+[2026-12-12 08:56:04.755] [server] [info] connection closed 12 due to not established conn
+[2026-12-12 08:56:04.756] [server] [info] Removing dead connection 12
+[2026-12-12 08:56:04.756] [server] [info] Alive connections: 1
+[2026-12-12 08:56:06.269] [network] [info] Outbound msg to backend: type.googleapis.com/MultiplayerServerListRequestUpdateServer (Success: true)
+[2026-12-12 08:56:09.589] [gameplay] [debug] [Leaderboard]: lines {
+  car_id {
+    a: 11936128518282651045
+    b: 13093571283691877813
+  }
+  car_state {
+    last_lap {
+    }
+    best_personal_lap {
+    }
+    current_flags: 1
+    last_split_timestamp: 71989
+  }
+  is_connected: true
+}
+
+[2026-12-12 08:56:22.145] [server] [info] New connection received 576
+[2026-12-12 08:56:22.145] [server] [info] Alive connections: 2
+[2026-12-12 08:56:22.651] [network] [info] Outbound msg to backend: type.googleapis.com/MultiplayerServerListRequestUpdateServer (Success: true)
+[2026-12-12 08:56:23.142] [server] [info] connection closed 13 due to not established conn
+[2026-12-12 08:56:23.142] [server] [info] Removing dead connection 13
+[2026-12-12 08:56:23.143] [server] [info] Alive connections: 1
+[2026-12-12 08:56:24.651] [network] [info] Outbound msg to backend: type.googleapis.com/MultiplayerServerListRequestUpdateServer (Success: true)
+[2026-12-12 08:56:24.841] [server] [info] lastHeartbeat 840012 10001 10001
+[2026-12-12 08:56:24.842] [network] [info] Outbound msg to backend: type.googleapis.com/BackendHeartbeat (Success: true)
+[2026-12-12 08:56:54.230] [gameplay] [debug] [Leaderboard]: lines {
+  car_id {
+    a: 11936128518282651045
+    b: 13093571283691877813
+  }
+  car_state {
+    last_split_id: 1
+    last_lap {
+    }
+    best_personal_lap {
+    }
+    current_flags: 1
+    last_split_timestamp: 116631
+  }
+  is_connected: true
+}
+
+[2026-12-12 08:57:48.450] [gameplay] [error] Couldn't create lap from opensplits (carId a5a5a5a5a5a5a5a5-b5b5b5b5b5b5b5b5): Splitcollection 1/3, split times: 2, 
+[2026-12-12 08:57:48.458] [gameplay] [debug] [Leaderboard]: lines {
+  car_id {
+    a: 11936128518282651045
+    b: 13093571283691877813
+  }
+  car_state {
+    last_split_id: 2
+    last_lap {
+    }
+    best_personal_lap {
+    }
+    last_finish_line_time: 170858
+    current_flags: 2
+    last_split_timestamp: 170858
+  }
+  is_connected: true
+}
+
+[2026-12-12 08:58:22.177] [gameplay] [debug] [Leaderboard]: lines {
+  car_id {
+    a: 11936128518282651045
+    b: 13093571283691877813
+  }
+  car_state {
+    last_split_id: 2
+    last_lap {
+    }
+    best_personal_lap {
+    }
+    last_finish_line_time: 170858
+    current_flags: 1
+    last_split_timestamp: 170858
+  }
+  is_connected: true
+}
+
+[2026-12-12 08:58:24.846] [server] [info] lastHeartbeat 960017 10001 10001
+[2026-12-12 08:58:24.846] [network] [info] Outbound msg to backend: type.googleapis.com/BackendHeartbeat (Success: true)
+[2026-12-12 08:58:54.775] [gameplay] [debug] [Leaderboard]: lines {
+  car_id {
+    a: 11936128518282651045
+    b: 13093571283691877813
+  }
+  car_state {
+    current_splits: 66321
+    last_lap {
+    }
+    best_personal_lap {
+    }
+    last_finish_line_time: 170858
+    current_flags: 1
+    last_split_timestamp: 237176
+  }
+  is_connected: true
+}
+
+[2026-12-12 08:59:38.257] [gameplay] [debug] [Leaderboard]: lines {
+  car_id {
+    a: 11936128518282651045
+    b: 13093571283691877813
+  }
+  car_state {
+    last_split_id: 1
+    current_splits: 66321
+    current_splits: 43482
+    last_lap {
+    }
+    best_personal_lap {
+    }
+    last_finish_line_time: 170858
+    current_flags: 1
+    last_split_timestamp: 280658
+  }
+  is_connected: true
+}
+
+[2026-12-12 09:00:24.850] [server] [info] lastHeartbeat 1080021 10001 10001
+[2026-12-12 09:00:24.850] [network] [info] Outbound msg to backend: type.googleapis.com/BackendHeartbeat (Success: true)
+[2026-12-12 09:00:31.868] [gameplay] [info] On Split end with all splits, id 2, 407124445728256000
+[2026-12-12 09:00:31.869] [gameplay] [info] New lap carId a5a5a5a5a5a5a5a5-b5b5b5b5b5b5b5b5: 02:43.419
+[2026-12-12 09:00:31.876] [gameplay] [debug] [Leaderboard]: lines {
+  car_id {
+    a: 11936128518282651045
+    b: 13093571283691877813
+  }
+  laps: 1
+  car_state {
+    last_split_id: 2
+    last_lap {
+      splits: 66321
+      splits: 43482
+      splits: 53616
+      laptime_ms: 163419
+      session_timestamp: 334277
+      flags: 1
+      lap_snowflake_id: 407124445728256000
+    }
+    best_personal_lap {
+    }
+    last_finish_line_time: 334277
+    current_flags: 2
+    last_split_timestamp: 334277
+  }
+  is_connected: true
+}
+
+[2026-12-12 09:00:37.122] [gameplay] [debug] [Leaderboard]: lines {
+  car_id {
+    a: 11936128518282651045
+    b: 13093571283691877813
+  }
+  laps: 1
+  car_state {
+    last_split_id: 2
+    last_lap {
+      splits: 66321
+      splits: 43482
+      splits: 53616
+      laptime_ms: 163419
+      session_timestamp: 334277
+      flags: 1
+      lap_snowflake_id: 407124445728256000
+    }
+    best_personal_lap {
+    }
+    last_finish_line_time: 334277
+    current_flags: 1
+    last_split_timestamp: 334277
+  }
+  is_connected: true
+}
+
+[2026-12-12 09:00:49.302] [server] [info] Removing dead connection 11
+[2026-12-12 09:00:49.302] [server] [info] [C:11|G:0] [ServerVehicleSystem][a5a5a5a5a5a5a5a5-b5b5b5b5b5b5b5b5] Destroying Car(0) By ConnectionID (Ava Racer	76561198000000001)
+[2026-12-12 09:00:49.302] [server] [info] Pit Spawn [0] pit has been unassigned.
+[2026-12-12 09:00:49.302] [server] [info] [C:11|G:0] [RemoteGameMode][a5a5a5a5a5a5a5a5-b5b5b5b5b5b5b5b5] disconnectCar
+[2026-12-12 09:00:49.302] [server] [info] Removing registered competitor 76561198000000001a5a5a5a5a5a5a5a5-b5b5b5b5b5b5b5b5 car_number 0
+[2026-12-12 09:00:49.302] [gameplay] [info] Disconnected carId a5a5a5a5a5a5a5a5-b5b5b5b5b5b5b5b5
+[2026-12-12 09:00:49.302] [server] [info] Alive connections: 0
+[2026-12-12 09:00:49.818] [network] [info] Outbound msg to backend: type.googleapis.com/MultiplayerServerListRequestUpdateServer (Success: true)
+[2026-12-12 09:00:50.333] [gameplay] [debug] [Leaderboard]: 
+[2026-12-12 09:00:58.038] [server] [info] purge players: 0 vs 1
+[2026-12-12 09:00:58.554] [network] [info] Outbound msg to backend: type.googleapis.com/MultiplayerServerListRequestUpdateServer (Success: true)
+[2026-12-12 09:01:00.105] [server] [info] Restart Season
+[2026-12-12 09:01:00.105] [gameplay] [debug] RemoteGameMode onSessionEnded no_leaderboard false
+[2026-12-12 09:01:00.106] [server] [info] OnExitGamemode
+[2026-12-12 09:01:00.107] [server] [info] STEP: 1
+[2026-12-12 09:01:00.107] [gameplay] [info] Changing GameMode. Alive Connections: 0
+[2026-12-12 09:01:00.173] [gameplay] [info] 0 spawn points of StartingPositionType_DevelopmentDefault[0]
+[2026-12-12 09:01:00.173] [gameplay] [info] 0 spawn points of StartingPositionType_Grid[0]
+[2026-12-12 09:01:00.173] [gameplay] [info] 34 spawn points of StartingPositionType_Pit[0]
+[2026-12-12 09:01:00.173] [gameplay] [info] 34 spawn points of StartingPositionType_Box[0]
+[2026-12-12 09:01:00.173] [gameplay] [info] 0 spawn points of StartingPositionType_Poi[0]
+[2026-12-12 09:01:00.173] [gameplay] [info] 0 spawn points of StartingPositionType_RollingStart_Full[0]
+[2026-12-12 09:01:00.173] [gameplay] [info] 0 spawn points of StartingPositionType_RollingStart_Short[0]
+[2026-12-12 09:01:00.173] [gameplay] [info] 0 spawn points of StartingPositionType_OnTrack[0]
+[2026-12-12 09:01:00.173] [gameplay] [info] Loaded 68 spawn points
+[2026-12-12 09:01:00.173] [gameplay] [info] TimeAttackRemote Practice created
+[2026-12-12 09:01:00.687] [messages] [error] ServerEngineChannel: doesn't implement message handler for message WeatherNoiseData
+[2026-12-12 09:01:01.202] [network] [info] Outbound msg to backend: type.googleapis.com/MultiplayerServerListRequestUpdateServer (Success: true)

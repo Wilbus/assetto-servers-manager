@@ -10,6 +10,8 @@ car is lives behind the adapter returned by `instance.adapter`.
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, Request
 from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
@@ -25,6 +27,7 @@ from .services import Services
 from .services.instances import InstanceService
 from .services.mods import ModService
 from .services.players import PlayerProbe
+from .services.roster import RosterWatcher
 from .steam import SteamCmd, SteamError
 from .web import STATIC_DIR, Toast, is_htmx, notify, render
 
@@ -34,13 +37,15 @@ USER_ERRORS = (InstanceError, ModError, SteamError, DockerError)
 
 def build_services(settings: Settings, *, docker: DockerController | None = None,
                    steam: SteamCmd | None = None,
-                   players: PlayerProbe | None = None) -> Services:
+                   players: PlayerProbe | None = None,
+                   roster: RosterWatcher | None = None) -> Services:
     # The mod store has to exist before the first upload or catalog read; nothing
     # else creates it, and an absent directory would silently mean "no mods".
     settings.mods_dir.mkdir(parents=True, exist_ok=True)
     store = InstanceStore(settings)
     docker = docker or DockerController(settings, store)
     players = players or PlayerProbe(settings.game_host)
+    roster = roster or RosterWatcher(store, docker)
     return Services(
         settings=settings,
         auth=Auth(settings),
@@ -48,7 +53,8 @@ def build_services(settings: Settings, *, docker: DockerController | None = None
         docker=docker,
         steam=steam or SteamCmd(),
         players=players,
-        instances=InstanceService(settings, store, docker, players),
+        roster=roster,
+        instances=InstanceService(settings, store, docker, players, roster),
         mods=ModService(settings, store, get_adapter(DEFAULT_GAME)),
     )
 
@@ -56,12 +62,23 @@ def build_services(settings: Settings, *, docker: DockerController | None = None
 def create_app(settings: Settings | None = None, *,
                docker: DockerController | None = None,
                steam: SteamCmd | None = None,
-               players: PlayerProbe | None = None) -> FastAPI:
+               players: PlayerProbe | None = None,
+               roster: RosterWatcher | None = None) -> FastAPI:
     services = build_services(settings or load_settings(), docker=docker,
-                              steam=steam, players=players)
+                              steam=steam, players=players, roster=roster)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        # Follow running servers' logs for as long as the manager runs, so the
+        # Players list never depends on a log Docker may have rotated away.
+        services.roster.start()
+        try:
+            yield
+        finally:
+            services.roster.close()
 
     app = FastAPI(title="Game Server Manager", docs_url=None, redoc_url=None,
-                  openapi_url=None)
+                  openapi_url=None, lifespan=lifespan)
     app.state.services = services
     app.state.auth = services.auth  # read by the requires_auth dependency
 

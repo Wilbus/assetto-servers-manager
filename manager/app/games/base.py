@@ -14,6 +14,7 @@ An adapter deliberately knows nothing about the host layout. It contributes
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
@@ -45,6 +46,31 @@ class Field:
     minimum: int | None = None
     maximum: int | None = None
     hx: dict[str, str] | None = None  # extra attributes for reactive fields
+    default: str | None = None        # shown when the config has no value yet
+
+
+@dataclass(frozen=True)
+class Driver:
+    """One connected player, as the Players list shows them. Lap fields are None
+    when the game mode has no laps or none has been completed yet."""
+
+    player_id: str              # stable per player (a Steam ID for AC EVO)
+    name: str
+    joined: datetime | None     # when they connected, timezone-aware
+    laps: int = 0
+    last_ms: int | None = None
+    last_valid: bool | None = None  # False: the last lap was invalid (a cut)
+    best_ms: int | None = None      # fastest lap not known to be invalid
+    profile_url: str | None = None  # where the name links to, if anywhere
+
+
+class Roster(Protocol):
+    """Who is on a server, rebuilt from its log. Fed every line of the current
+    run in order; asked for the drivers at any point."""
+
+    def feed(self, line: str) -> None: ...
+
+    def drivers(self) -> list[Driver]: ...
 
 
 @runtime_checkable
@@ -122,6 +148,14 @@ class GameAdapter(Protocol):
     def query_players(self, host: str, cfg: dict,
                       timeout: float = 1.0) -> int | None:
         """Players connected to a *running* server, or None if it did not answer."""
+
+    def new_roster(self) -> Roster:
+        """An empty roster that understands this game's server log. Optional: a
+        game without one shows "can't list players"."""
+
+    def has_laps(self, cfg: dict) -> bool:
+        """Whether the configured sessions have lap times worth showing. Asked
+        only of games with new_roster()."""
 
 
 _REGISTRY: dict[str, GameAdapter] = {}

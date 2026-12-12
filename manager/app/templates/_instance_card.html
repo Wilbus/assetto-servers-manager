@@ -26,6 +26,11 @@
       {{ icon('edit') }}<span>Edit</span></a>
     <a class="btn btn-sm" href="/instances/{{ instance.id }}/logs" data-testid="logs">
       {{ icon('terminal') }}<span>Logs</span></a>
+    {# Opens the Players dialog on the list page; a plain link without JS. #}
+    <a class="btn btn-sm" href="/instances/{{ instance.id }}/players" data-testid="players-btn"
+       hx-get="/instances/{{ instance.id }}/players" hx-target="#players-dialog-body"
+       hx-swap="innerHTML">
+      {{ icon('users') }}<span>Players</span></a>
     <span class="push"></span>
     {{ action("/instances/" ~ instance.id ~ "/delete", "Delete", "trash", "#card-" ~ instance.id,
               kind="btn-ghost", testid="delete",

@@ -80,6 +80,8 @@ Thumbs.db
 # Scratch
 # ---------------------------------------------------------------------------
 *.log
+# ...except server logs kept as test fixtures.
+!/tests/fixtures/logs/*.log
 *.tmp
 *.orig
 *.rej

@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "components/ui.html" import icon, spinner, field as render_field %}
+{% from "components/ui.html" import icon, spinner, poll_trigger, field as render_field %}
 {% block title %}{{ instance.name }}{% endblock %}
 {% block content %}
 <div id="edit-page">
@@ -19,7 +19,7 @@
     {% with row = row %}{% include "_status.html" %}{% endwith %}
   </div>
   <div hx-get="/instances/{{ instance.id }}/status" hx-swap="none"
-       hx-trigger="every 5s [document.visibilityState === 'visible' && !document.querySelector('.htmx-request')]"></div>
+       hx-trigger="{{ poll_trigger() }}"></div>
 
   {% if not installed %}
     <div class="alert alert-error" role="alert">{{ icon('alert') }}
@@ -41,10 +41,11 @@
     </div>
   {% endif %}
 
-  {% if needs_recreate %}
-    <div class="alert alert-warn">{{ icon('info') }}
+  {% if recreate_reason %}
+    <div class="alert alert-warn" data-testid="recreate-warning">{{ icon('info') }}
       <p>The container will be recreated on the next Restart rather than simply
-        restarted, because its ports or mounts no longer match this config.</p></div>
+        restarted, because {{ recreate_reason }}. Recreating clears the server's
+        current log.</p></div>
   {% endif %}
 
   <form id="edit-form" method="post" action="/instances/{{ instance.id }}/edit"
@@ -59,7 +60,18 @@
       <div class="form-grid">
         <div class="field">
           <label for="display_name">Display name</label>
-          <input id="display_name" name="display_name" value="{{ instance.name }}">
+          <input id="display_name" name="display_name"
+                 value="{{ instance_form.get('display_name', instance.name) }}">
+        </div>
+        <div class="field">
+          <label for="log_max_mb">Log size limit (MB)</label>
+          <input type="number" id="log_max_mb" name="log_max_mb" step="1"
+                 min="{{ log_max_mb_range[0] }}" max="{{ log_max_mb_range[1] }}"
+                 value="{{ instance_form.get('log_max_mb', instance.log_max_mb) }}">
+          <p class="hint">Docker keeps at most this much console log for this server
+            and deletes the oldest lines first. Trace logging needs more. Changing it
+            recreates the container on the next Restart, which clears its current
+            log.</p>
         </div>
       </div>
     </section>
@@ -127,6 +139,22 @@
         {% endfor %}
       </div>
     </section>
+
+    {% set log_fields = fields | selectattr("section", "equalto", "Logging") | list %}
+    {% if log_fields %}
+      <section class="card" data-section="Logging" data-testid="log-levels">
+        <h2>Log levels</h2>
+        <p class="hint section-hint">Each channel of the server's log has its own level;
+          "Server default" leaves it as the server ships it. Trace can write gigabytes
+          and may cause lag: raise the log size limit first. Takes effect on the next
+          Restart.</p>
+        <div class="form-grid">
+          {% for field in log_fields %}
+            {{ render_field(field, get(cfg, field.path)) }}
+          {% endfor %}
+        </div>
+      </section>
+    {% endif %}
 
     <div class="sticky-actions">
       <button type="submit" class="btn btn-primary" data-testid="save">

@@ -50,6 +50,15 @@ def status(request: Request, instance: InstanceDep, services: Svc):
                   rows=[services.instances.row(instance)])
 
 
+@router.get("/instances/{instance_id}/players", response_class=HTMLResponse)
+def players(request: Request, instance: InstanceDep, services: Svc):
+    """Who is on the server. HTMX gets the list alone, for the dialog on the
+    server list, which re-fetches it while open; a plain request gets a page."""
+    view = services.instances.players_view(instance)
+    template = "_players.html" if is_htmx(request) else "players.html"
+    return render(request, template, instance=instance, view=view)
+
+
 # -- create ------------------------------------------------------------------- #
 
 
@@ -82,9 +91,12 @@ def create_instance(request: Request, services: Svc, name: str = Form(...),
 
 def _edit_page(request: Request, services: Svc, instance: Instance, cfg: dict, *,
                errors: list[str], rejected: bool = False,
-               toasts: list[Toast] | tuple = ()) -> HTMLResponse:
+               toasts: list[Toast] | tuple = (),
+               instance_form: dict[str, str] | None = None) -> HTMLResponse:
+    # instance_form: the Instance section as a rejected form typed it.
     response = render(request, "edit.html", errors=errors, rejected=rejected,
-                      toasts=toasts, **services.instances.edit_view(instance, cfg))
+                      toasts=toasts, instance_form=instance_form or {},
+                      **services.instances.edit_view(instance, cfg))
     if rejected and is_htmx(request):
         # The reasons are listed at the top of the form.
         response.headers["HX-Reswap"] = "outerHTML show:window:top"
@@ -123,7 +135,8 @@ async def save_instance(request: Request, instance: InstanceDep, services: Svc):
         return _edit_page(request, services, instance, result.cfg,
                           errors=result.errors, rejected=True,
                           toasts=[Toast("Not saved — fix the problems listed.",
-                                        "error")])
+                                        "error")],
+                          instance_form=result.instance_form)
     toasts = [Toast("Saved. Restart the server to apply.")]
     if result.notice:
         toasts.append(Toast(result.notice, "info"))

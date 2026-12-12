@@ -1,0 +1,77 @@
+{# Who is on a server and, when the sessions have laps, their lap times. It
+   re-fetches itself while it is on the page; closing the dialog empties it, which
+   stops the polling. #}
+{% from "components/ui.html" import icon, poll_trigger %}
+{% set row = view.row %}
+{% set fastest = view.fastest_ms %}
+<div class="players-list" data-testid="players-list"
+     hx-get="/instances/{{ instance.id }}/players" hx-swap="outerHTML"
+     hx-trigger="{{ poll_trigger() }}">
+  <header class="players-head">
+    <div>
+      <h2>{{ instance.name }}</h2>
+      <p class="players small" data-testid="players-count">
+        {% if row.running %}{{ icon('users') }}<span>{{ row.players_label }} connected</span>
+        {% else %}<span>Not running</span>{% endif %}
+      </p>
+    </div>
+    <form method="dialog" class="players-close">
+      <button class="btn btn-ghost btn-sm" aria-label="Close"
+              data-testid="players-close">{{ icon('x') }}</button>
+    </form>
+  </header>
+
+  {% if not view.supported %}
+    <p class="muted" data-testid="players-empty">
+      {{ instance.adapter.display_name }} servers can't list their players.</p>
+  {% elif not row.running %}
+    <p class="muted" data-testid="players-empty">The server is not running.</p>
+  {% elif view.drivers is none %}
+    <p class="muted" data-testid="players-empty">Reading the server log…</p>
+  {% elif not view.drivers %}
+    <p class="muted" data-testid="players-empty">No one is connected.</p>
+  {% else %}
+    <div class="table-wrap tall">
+      <table class="players-table">
+        <thead>
+          <tr>
+            <th>Driver</th>
+            <th>Connected</th>
+            {% if view.has_laps %}
+              <th class="num">Laps</th><th class="num">Last</th><th class="num">Best</th>
+            {% endif %}
+          </tr>
+        </thead>
+        <tbody>
+          {% for d in view.drivers %}
+            <tr data-testid="player" data-player="{{ d.player_id }}">
+              <td>
+                {% if d.profile_url %}
+                  <a href="{{ d.profile_url }}" target="_blank" rel="noopener noreferrer">{{ d.name }}</a>
+                {% else %}{{ d.name }}{% endif %}
+              </td>
+              <td class="muted"
+                  {% if d.joined %}title="Joined {{ d.joined.strftime('%Y-%m-%d %H:%M UTC') }}"{% endif %}>
+                {{ d.joined|connected_for }}</td>
+              {% if view.has_laps %}
+                <td class="num mono" data-testid="laps">{{ d.laps }}</td>
+                <td class="num mono" data-testid="last">
+                  {% if d.last_valid is false %}<s class="lap-invalid" data-testid="invalid"
+                     title="Invalid lap: it does not count for Best">{{ d.last_ms|lap }}</s>
+                  {% else %}{{ d.last_ms|lap }}{% endif %}</td>
+                <td class="num mono {% if d.best_ms is not none and d.best_ms == fastest %}fastest{% endif %}"
+                    data-testid="best">{{ d.best_ms|lap }}</td>
+              {% endif %}
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% endif %}
+
+  {% if view.count_mismatch %}
+    <div class="alert alert-info" data-testid="players-mismatch">{{ icon('info') }}
+      <p>The server reports {{ row.players }} connected. Someone may still be
+        loading in, or the manager missed an event while it was down.</p></div>
+  {% endif %}
+</div>

@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "components/ui.html" import icon %}
+{% from "components/ui.html" import icon, poll_trigger %}
 {% block title %}Servers{% endblock %}
 {% block content %}
 <div class="page-head">
@@ -16,11 +16,17 @@
     {# One poll refreshes every card's status block out of band; it pauses while
        the tab is hidden or while an action is in flight. #}
     <div class="card-grid" hx-get="/instances/status" hx-swap="none"
-         hx-trigger="every 5s [document.visibilityState === 'visible' && !document.querySelector('.htmx-request')]">
+         hx-trigger="{{ poll_trigger() }}">
       {% for row in rows %}{% include "_instance_card.html" %}{% endfor %}
     </div>
   {% else %}
     {% include "_empty.html" %}
   {% endif %}
 </div>
+
+{# Filled by a card's Players button (HTMX), then opened by app.js. #}
+<dialog id="players-dialog" class="players-dialog" data-testid="players-dialog"
+        aria-label="Players">
+  <div id="players-dialog-body"></div>
+</dialog>
 {% endblock %}

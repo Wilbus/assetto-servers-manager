@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import threading
 import time
+from datetime import datetime, timezone
 
 from app.docker_ctl import LogFollow
 from app.streams import sse
@@ -63,8 +64,10 @@ class FakeStream:
 class FakeContainer:
     def __init__(self, stream: FakeStream) -> None:
         self.stream = stream
+        self.asked: dict = {}
 
-    def logs(self, **_):
+    def logs(self, **kwargs):
+        self.asked = kwargs
         return self.stream
 
 
@@ -96,6 +99,15 @@ def test_follower_reassembles_lines_across_chunks() -> None:
         "green", "100%", "no newline at end",
     ]
     assert stream.closed.is_set()
+
+
+def test_a_since_follow_reads_from_that_moment() -> None:
+    container = FakeContainer(FakeStream([b"hello\r\n"]))
+    since = datetime(2026, 12, 12, 8, 2, 35, 382489, tzinfo=timezone.utc)
+    assert list(LogFollow(FakeController(container), None, 200, since)) == ["hello"]
+    # Fractional seconds: docker-py would truncate a datetime to whole ones.
+    assert container.asked["since"] == since.timestamp()
+    assert "tail" not in container.asked
 
 
 def test_follower_without_container_says_so() -> None:

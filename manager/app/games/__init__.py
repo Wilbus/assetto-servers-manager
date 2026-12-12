@@ -1,9 +1,11 @@
 """Game adapters. Importing this package registers every known adapter."""
 
 from .base import (  # noqa: F401
+    Driver,
     Field,
     GameAdapter,
     PortSpec,
+    Roster,
     all_adapters,
     get_adapter,
     register,

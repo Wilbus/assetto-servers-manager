@@ -37,7 +37,8 @@ def test_argv_shape() -> None:
     launcher = acevo_args.load_launcher(FIXTURES / "server_launcher_practice.json")
     argv = acevo_args.build_launch_args(launcher)
     assert argv[0] == "-serverconfig" and argv[2] == "-seasondefinition"
-    assert len(argv) == 4
+    # The two documents, then the default gameplay log level.
+    assert argv[4:] == ["-log_debug=gameplay"]
     # The entrypoint splits on newlines, so a blob must never contain one.
     assert not any("\n" in a for a in argv)
 
@@ -48,13 +49,40 @@ def test_debug_is_off_unless_asked_for() -> None:
     assert acevo_args.wine_debug(launcher) == "-all"
 
 
+def test_gameplay_log_defaults_to_debug() -> None:
+    # Lap verdicts need it, and configs written before the setting existed have
+    # no value for it, so absent means Debug. Every other channel is untouched.
+    launcher = acevo_args.load_launcher(FIXTURES / "server_launcher_practice.json")
+    assert acevo_args.build_launch_args(launcher)[4:] == ["-log_debug=gameplay"]
+
+
 def test_debug_settings_reach_the_launch() -> None:
     launcher = acevo_args.load_launcher(FIXTURES / "server_launcher_practice.json")
-    plain = acevo_args.build_launch_args(launcher)
+    documents = acevo_args.build_launch_args(launcher)[:4]
 
-    launcher["Debug"] = {"CrashDumps": True, "WineDebug": "exceptions"}
-    assert acevo_args.build_launch_args(launcher) == [*plain, "-veh_crashdumps"]
+    launcher["Debug"] = {"CrashDumps": True, "WineDebug": "exceptions",
+                         "GameplayLog": "trace", "NetworkLog": "debug",
+                         "ServerLog": "debug", "OthersLog": "warning",
+                         "TrafficLog": "off", "PlatformCoreLog": "default"}
+    # One flag per level, channels comma-separated in LOG_CHANNELS order: the
+    # server keeps only the last of a repeated flag, so they cannot be split.
+    assert acevo_args.build_launch_args(launcher) == [
+        *documents, "-veh_crashdumps", "-log_trace=gameplay",
+        "-log_debug=server,network", "-log_warning=others", "-log_off=traffic"]
     assert "+seh" in acevo_args.wine_debug(launcher)
+
+    launcher["Debug"] = {"GameplayLog": "default"}
+    assert acevo_args.build_launch_args(launcher) == documents
+    launcher["Debug"] = {"GameplayLog": "info"}
+    assert acevo_args.build_launch_args(launcher)[4:] == ["-log_info=gameplay"]
+
+
+def test_every_channel_and_level_has_its_flag() -> None:
+    for level in acevo_args.LOG_LEVELS[1:]:
+        debug = {acevo_args.log_level_key(c): level for c in acevo_args.LOG_CHANNELS}
+        assert acevo_args.log_flags({"Debug": debug}) == [
+            f"-log_{level}=" + ",".join(acevo_args.LOG_CHANNELS)]
+    assert acevo_args.log_level_key("platformCore") == "PlatformCoreLog"
 
 
 def test_wine_debug_is_never_copied_from_the_file() -> None:
@@ -62,9 +90,27 @@ def test_wine_debug_is_never_copied_from_the_file() -> None:
     assert acevo_args.wine_debug(launcher) == "-all"
 
 
+def test_log_levels_are_never_copied_from_the_file() -> None:
+    launcher = {"Debug": {"GameplayLog": "-log_trace=all -admin",
+                          "ServerLog": "trace,network", "EvilLog": "trace",
+                          "NetworkLog": ["debug"]}}
+    assert acevo_args.log_flags(launcher) == ["-log_debug=gameplay"]
+
+
 def test_the_form_offers_exactly_the_known_wine_debug_choices() -> None:
     from app.games.acevo import WINE_DEBUG_OPTIONS
     assert [key for key, _ in WINE_DEBUG_OPTIONS] == list(acevo_args.WINE_DEBUG)
+
+
+def test_the_form_has_a_level_for_every_channel() -> None:
+    from app.games.acevo import LOG_LEVEL_OPTIONS, adapter
+    fields = [f for f in adapter.fields() if f.section == "Logging"]
+    assert [f.path for f in fields] == [
+        f"Debug.{acevo_args.log_level_key(c)}" for c in acevo_args.LOG_CHANNELS]
+    assert [key for key, _ in LOG_LEVEL_OPTIONS] == acevo_args.LOG_LEVELS
+    # An unsaved select shows the field's default, which must match the launch.
+    for field, channel in zip(fields, acevo_args.LOG_CHANNELS):
+        assert field.default == acevo_args.log_levels({})[channel]
 
 
 def test_practice_emits_only_practice_session() -> None:

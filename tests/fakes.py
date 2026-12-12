@@ -6,7 +6,11 @@ from __future__ import annotations
 import json
 import threading
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
+
+from docker.errors import ImageNotFound, NotFound
 
 from app.docker_ctl import MISSING, DockerController, DockerError, Status
 from app.instances import Instance
@@ -20,17 +24,28 @@ class FakeContainer:
 
 
 class FakeFollower:
-    """What DockerController.follow returns: iterable lines plus close()."""
+    """What DockerController.follow returns: iterable lines plus close().
 
-    def __init__(self, lines: list[str]) -> None:
+    With `live` (the container was running), it behaves like a real follow: after
+    the lines it blocks until closed, or until the container stops.
+    """
+
+    def __init__(self, lines: list[str], live: bool = False) -> None:
         self.lines = lines
+        self.live = live
         self.closed = threading.Event()
 
     def __iter__(self):
         yield from self.lines
+        if self.live:
+            self.closed.wait()
 
     def close(self) -> None:
         self.closed.set()
+
+
+# When fake container runs start: run N started N seconds after this.
+FAKE_EPOCH = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
 
 class FakeDocker(DockerController):
@@ -46,7 +61,9 @@ class FakeDocker(DockerController):
         self.down = False                       # daemon unreachable
         self.fail_next: dict[str, str] = {}     # action -> error message, once
         self.taken_ports: dict[str, str] = {}   # "9700/udp" -> container name
-        self.stale = False
+        self.stale: str | None = None           # needs_recreate's reason, if any
+        # Every follow() handed out: (instance id, since, follower).
+        self.followers: list[tuple[str, datetime | None, FakeFollower]] = []
 
     @property
     def client(self):  # noqa: D401 - poison, not a property anyone should read
@@ -69,8 +86,10 @@ class FakeDocker(DockerController):
     def _status(self, container: FakeContainer | None) -> Status:
         if container is None:
             return MISSING
+        running = container.state == "running"
         return Status(exists=True, state=container.state, health=None,
-                      started_at=None,
+                      started_at=FAKE_EPOCH + timedelta(seconds=container.starts)
+                      if running else None,
                       exit_code=container.exit_code if container.state == "exited" else 0,
                       container_id="fake")
 
@@ -82,9 +101,10 @@ class FakeDocker(DockerController):
         self._check("status")
         return self._status(self.containers.get(self.container_name(instance)))
 
-    def needs_recreate(self, instance: Instance, cfg: dict) -> bool:
+    def needs_recreate(self, instance: Instance, cfg: dict) -> str | None:
         self._check("needs_recreate")
-        return self.stale and self.container_name(instance) in self.containers
+        exists = self.container_name(instance) in self.containers
+        return self.stale if exists else None
 
     def host_port_conflicts(self, instance: Instance, cfg: dict) -> list[str]:
         self._check("host_port_conflicts")
@@ -113,19 +133,63 @@ class FakeDocker(DockerController):
         self.calls.append(("stop", instance.id))
         if (container := self.containers.get(self.container_name(instance))):
             container.state, container.exit_code = "exited", 0
+        self._end_follows(instance)
 
     def restart(self, instance: Instance, cfg: dict) -> None:
         self._check("restart")
         self.calls.append(("restart", instance.id))
+        self._end_follows(instance)
         self.start(instance, cfg)
 
     def remove(self, instance: Instance) -> None:
         self._check("remove")
         self.calls.append(("remove", instance.id))
         self.containers.pop(self.container_name(instance), None)
+        self._end_follows(instance)
 
-    def follow(self, instance: Instance, tail: int = 200) -> FakeFollower:
-        return FakeFollower(list(self.logs.get(instance.id, [])))
+    def follow(self, instance: Instance, tail: int = 200,
+               since: datetime | None = None) -> FakeFollower:
+        container = self.containers.get(self.container_name(instance))
+        follower = FakeFollower(list(self.logs.get(instance.id, [])),
+                                live=container is not None and container.state == "running")
+        self.followers.append((instance.id, since, follower))
+        return follower
+
+    def _end_follows(self, instance: Instance) -> None:
+        """A container that stops ends every log stream following it."""
+        for instance_id, _since, follower in self.followers:
+            if instance_id == instance.id:
+                follower.close()
+
+
+class StubDockerClient:
+    """Just enough of docker.DockerClient for DockerController's own logic to run
+    against: one list call, create() (captured), and the server image's id."""
+
+    IMAGE = "sha256:current"
+
+    def __init__(self, rows=(), image_id: str | None = IMAGE) -> None:
+        self.rows = rows
+        self.image_id = image_id
+        self.created: dict = {}
+        self.containers = self
+        self.images = SimpleNamespace(get=self._image)
+
+    def list(self, all=False, sparse=False, filters=None):
+        assert all and sparse, "statuses() must be one cheap list call"
+        return [SimpleNamespace(attrs=row) for row in self.rows]
+
+    def get(self, name):
+        raise NotFound(name)
+
+    def create(self, **kwargs):
+        self.created = kwargs
+        return SimpleNamespace(**kwargs)
+
+    def _image(self, _name):
+        if self.image_id is None:
+            raise ImageNotFound("no such image")
+        return SimpleNamespace(id=self.image_id)
 
 
 class StubGameServer:

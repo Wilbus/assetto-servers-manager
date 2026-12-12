@@ -170,10 +170,70 @@ def test_save_renames_the_instance(client, services, created, form) -> None:
     assert services.store.get(created.id).name == "Renamed"
 
 
+def meta(services, instance) -> dict:
+    return json.loads((services.store.dir_for(instance.id) / "instance.json").read_text())
+
+
+def test_a_new_server_gets_the_default_log_limit(services, created) -> None:
+    assert created.log_max_mb == 250 and meta(services, created)["log_max_mb"] == 250
+
+
+def test_the_log_limit_saves(client, services, created, form) -> None:
+    r = client.post(f"/instances/{created.id}/edit", data=dict(form, log_max_mb="1000"))
+    assert r.status_code == 200 and "Not saved" not in r.text
+    assert services.store.get(created.id).log_max_mb == 1000
+    assert meta(services, created)["log_max_mb"] == 1000
+    assert 'name="log_max_mb"' in r.text and 'value="1000"' in r.text
+
+
+@pytest.mark.parametrize("value, message", [
+    ("5", "between 10 and 100000"),
+    ("200000", "between 10 and 100000"),
+    ("lots", "whole number"),
+    ("", "whole number"),
+])
+def test_a_bad_log_limit_saves_nothing(client, services, created, form, value,
+                                       message) -> None:
+    r = client.post(f"/instances/{created.id}/edit",
+                    data=dict(form, log_max_mb=value, display_name="Renamed",
+                              **{"Server.ServerName": "Changed"}))
+    assert "Not saved" in r.text and message in r.text
+    # What was typed stays in the form...
+    assert f'value="{value}"' in r.text and 'value="Renamed"' in r.text
+    # ...and nothing was written.
+    saved = services.store.get(created.id)
+    assert (saved.log_max_mb, saved.name) == (250, created.name)
+    assert services.store.load_config(created)["Server"]["ServerName"] != "Changed"
+
+
+def test_a_server_saved_before_the_log_limit_existed_gets_the_default(
+        services, created) -> None:
+    path = services.store.dir_for(created.id) / "instance.json"
+    doc = json.loads(path.read_text())
+    for value in (None, "garbage"):
+        if value is None:
+            del doc["log_max_mb"]
+        else:
+            doc["log_max_mb"] = value
+        path.write_text(json.dumps(doc))
+        assert services.store.get(created.id).log_max_mb == 250
+
+
+def test_a_form_without_the_log_limit_leaves_it_alone(client, services, created,
+                                                      form) -> None:
+    created.log_max_mb = 500
+    services.store.save_meta(created)
+    client.post(f"/instances/{created.id}/edit", data=form)  # no log_max_mb field
+    assert services.store.get(created.id).log_max_mb == 500
+
+
 def test_saved_config_encodes(client, services, created, form) -> None:
     client.post(f"/instances/{created.id}/edit", data=form)
     cfg = services.store.load_config(created)
-    assert len(acevo_args.build_launch_args(cfg)) == 4
+    argv = acevo_args.build_launch_args(cfg)
+    assert argv[0] == "-serverconfig" and argv[2] == "-seasondefinition"
+    # A config saved without choosing a gameplay log level gets the default.
+    assert argv[4:] == ["-log_debug=gameplay"]
     season = acevo_args.build_season_definition(cfg)
     assert season["event"]["track"] == "Circuit Of The Americas"
     r = client.get(f"/instances/{created.id}/preview")
@@ -183,16 +243,25 @@ def test_saved_config_encodes(client, services, created, form) -> None:
 def test_debug_settings_save_and_switch_back_off(client, services, created, form) -> None:
     url = f"/instances/{created.id}/edit"
     client.post(url, data=dict(form, **{"Debug.CrashDumps": "on",
-                                        "Debug.WineDebug": "errors"}))
+                                        "Debug.WineDebug": "errors",
+                                        "Debug.GameplayLog": "trace"}))
     cfg = services.store.load_config(created)
-    assert cfg["Debug"] == {"CrashDumps": True, "WineDebug": "errors"}
-    assert acevo_args.build_launch_args(cfg)[4:] == ["-veh_crashdumps"]
+    assert cfg["Debug"] == {"CrashDumps": True, "WineDebug": "errors",
+                            "GameplayLog": "trace"}
+    assert acevo_args.build_launch_args(cfg)[4:] == ["-veh_crashdumps",
+                                                     "-log_trace=gameplay"]
 
     # An unticked box is simply absent from the post.
-    client.post(url, data=dict(form, **{"Debug.WineDebug": "off"}))
+    client.post(url, data=dict(form, **{"Debug.WineDebug": "off",
+                                        "Debug.GameplayLog": "default",
+                                        "Debug.ServerLog": "debug",
+                                        "Debug.TrafficLog": "off"}))
     cfg = services.store.load_config(created)
-    assert cfg["Debug"] == {"CrashDumps": False, "WineDebug": "off"}
-    assert len(acevo_args.build_launch_args(cfg)) == 4
+    assert cfg["Debug"] == {"CrashDumps": False, "WineDebug": "off",
+                            "GameplayLog": "default", "ServerLog": "debug",
+                            "TrafficLog": "off"}
+    assert acevo_args.build_launch_args(cfg)[4:] == ["-log_debug=server",
+                                                     "-log_off=traffic"]
 
 
 @pytest.mark.parametrize("overrides, message", [

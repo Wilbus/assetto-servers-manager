@@ -1,0 +1,308 @@
+"""The AC EVO log parser behind the Players list.
+
+Both fixtures are real server logs (build 0.10.1) with names, Steam IDs and car
+ids replaced. They keep the server's own \\r\\n endings, the TAB inside the leave
+line and the multi-line [Leaderboard] blocks.
+
+* `freeroam_roster.log`: joins, leaves and a respawn across two server runs.
+* `practice_laps.log`: a practice server at gameplay Debug. One driver joins,
+  fails an out-lap ("Couldn't create lap from opensplits"), completes a clean
+  lap, disconnects; the empty server then restarts its season.
+* `practice_invalid_lap.log`: the same, but the completed lap was cut. It still
+  gets a "New lap" line; only the [Leaderboard] block says it is invalid.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+import pytest
+
+from app.games.acevo_log import AcEvoRoster
+from helpers import (
+    AVA,
+    CAR_A,
+    CAR_B,
+    FIXTURES,
+    MID,
+    SAM,
+    join_line,
+    lap_line,
+    leaderboard_lines,
+)
+
+
+def read_log(name: str) -> list[str]:
+    return (FIXTURES / "logs" / name).read_text().split("\n")
+
+
+def fixture_lines() -> list[str]:
+    return read_log("freeroam_roster.log")
+
+
+def feed_until(roster: AcEvoRoster, lines: list[str], stamp: str) -> None:
+    """Feed every line logged before `stamp` (HH:MM:SS)."""
+    for line in lines:
+        if line.startswith("[2026-12-12 ") and line[12:20] >= stamp:
+            break
+        roster.feed(line)
+
+
+def names(roster: AcEvoRoster) -> list[str]:
+    return [d.name for d in roster.drivers()]
+
+
+def at(hms: str) -> datetime:
+    return datetime.fromisoformat(f"2026-12-12 {hms}").replace(tzinfo=timezone.utc)
+
+
+def test_join_then_leave() -> None:
+    roster = AcEvoRoster()
+    lines = fixture_lines()
+    feed_until(roster, lines, "03:22:30")
+    assert names(roster) == ["Ava Racer", "mid night"]
+    feed_until(roster, lines, "03:23:00")  # "mid night" disconnects at 03:22:53
+    assert names(roster) == ["Ava Racer"]
+
+
+def test_names_with_spaces_and_ids() -> None:
+    roster = AcEvoRoster()
+    feed_until(roster, fixture_lines(), "03:22:30")
+    mid = roster.drivers()[1]
+    assert (mid.player_id, mid.name) == (MID, "mid night")
+    assert mid.joined == at("03:22:19.256")
+    assert mid.profile_url == f"https://steamcommunity.com/profiles/{MID}"
+
+
+def test_a_respawn_is_not_a_leave() -> None:
+    # At 03:30:27 Ava's car is destroyed "By ID" and she gets a new one at once.
+    roster = AcEvoRoster()
+    feed_until(roster, fixture_lines(), "03:31:00")
+    drivers = {d.player_id: d for d in roster.drivers()}
+    assert set(drivers) == {AVA, SAM}
+    # Still connected since her first join, not since the respawn.
+    assert drivers[AVA].joined == at("03:19:04.773")
+
+
+def test_a_reconnect_restarts_the_connected_time() -> None:
+    roster = AcEvoRoster()
+    feed_until(roster, fixture_lines(), "03:38:30")  # left 03:35, back 03:37
+    ava = next(d for d in roster.drivers() if d.player_id == AVA)
+    assert ava.joined == at("03:37:04.058")
+    # Join order: Sam stayed, Ava came back after him.
+    assert names(roster) == ["Sam Drift", "Ava Racer"]
+
+
+def test_a_new_run_in_the_same_log_starts_over() -> None:
+    # The fixture holds two runs; the server crashed and restarted at 03:39.
+    roster = AcEvoRoster()
+    for line in fixture_lines():
+        roster.feed(line)
+    drivers = roster.drivers()
+    assert [(d.name, d.joined) for d in drivers] == [
+        ("Ava Racer", at("03:40:24.926")), ("Sam Drift", at("03:41:36.226"))]
+
+
+def test_noise_is_ignored() -> None:
+    roster = AcEvoRoster()
+    for line in ["", "[entrypoint] starting", "976995.579:0120:trace:seh:raise (22)",
+                 "  car_id {", "[2026-12-12 03:00:00.000] [server] [info] Car [x] #0"]:
+        roster.feed(line)
+    assert roster.drivers() == []
+
+
+# -- laps: a real practice capture ------------------------------------------------ #
+
+
+def practice_lines() -> list[str]:
+    return read_log("practice_laps.log")
+
+
+def test_a_failed_out_lap_is_not_a_lap() -> None:
+    roster = AcEvoRoster()
+    feed_until(roster, practice_lines(), "08:46:30")  # out-lap failed at 08:46:20
+    ava = roster.drivers()[0]
+    assert (ava.name, ava.joined) == ("Ava Racer", at("08:43:36.247"))
+    assert (ava.laps, ava.last_ms, ava.best_ms) == (0, None, None)
+
+
+def test_a_clean_lap_is_counted() -> None:
+    roster = AcEvoRoster()
+    feed_until(roster, practice_lines(), "08:49:00")  # "02:27.654" at 08:48:48
+    ava = roster.drivers()[0]
+    assert (ava.laps, ava.last_ms, ava.last_valid, ava.best_ms) == (
+        1, 147_654, True, 147_654)
+
+
+def invalid_lap_lines() -> list[str]:
+    return read_log("practice_invalid_lap.log")
+
+
+def test_a_cut_lap_is_marked_and_is_not_best() -> None:
+    roster = AcEvoRoster()
+    feed_until(roster, invalid_lap_lines(), "09:00:40")  # "02:43.419" at 09:00:31
+    ava = roster.drivers()[0]
+    assert (ava.laps, ava.last_ms, ava.last_valid, ava.best_ms) == (
+        1, 163_419, False, None)
+
+
+def test_at_info_level_a_cut_lap_cannot_be_told_apart() -> None:
+    # Without -log_debug=gameplay there are no [Leaderboard] blocks: the lap is
+    # unjudged, and counts.
+    info_only = [line for line in invalid_lap_lines()
+                 if line.startswith("[") and "[debug]" not in line]
+    roster = AcEvoRoster()
+    feed_until(roster, info_only, "09:00:40")
+    ava = roster.drivers()[0]
+    assert (ava.laps, ava.last_ms, ava.last_valid, ava.best_ms) == (
+        1, 163_419, None, 163_419)
+
+
+def test_laps_outlive_the_disconnect_until_the_season_restarts() -> None:
+    lines = practice_lines()
+    rejoin = join_line("Ava Racer", AVA, CAR_A, stamp="2026-12-12 08:51:00.000")
+
+    roster = AcEvoRoster()
+    feed_until(roster, lines, "08:50:05")  # disconnected at 08:50:01
+    assert roster.drivers() == []
+    roster.feed(rejoin)
+    assert roster.drivers()[0].best_ms == 147_654
+
+    roster = AcEvoRoster()
+    for line in lines:  # through "Restart Season" and the new session
+        roster.feed(line)
+    assert roster.drivers() == []
+    roster.feed(rejoin)
+    assert roster.drivers()[0].best_ms is None
+
+
+# -- laps: edge cases, in the format the capture shows ------------------------------ #
+
+
+def join(roster: AcEvoRoster, car: str, name: str, steam_id: str) -> None:
+    roster.feed(join_line(name, steam_id, car))
+
+
+def lap(roster: AcEvoRoster, car: str, lap_time: str) -> None:
+    roster.feed(lap_line(car, lap_time))
+
+
+def test_laps_count_last_and_best() -> None:
+    roster = AcEvoRoster()
+    join(roster, CAR_A, "Ava Racer", AVA)
+    for lap_time in ("2:01.500", "1:58.250", "1:59.000"):
+        lap(roster, CAR_A, lap_time)
+    ava = roster.drivers()[0]
+    assert (ava.laps, ava.last_ms, ava.best_ms) == (3, 119_000, 118_250)
+
+
+def test_lap_car_ids_match_with_or_without_the_hyphen() -> None:
+    roster = AcEvoRoster()
+    join(roster, CAR_A, "Ava Racer", AVA)
+    lap(roster, CAR_A.replace("-", "").upper(), "1:58.250")
+    assert roster.drivers()[0].laps == 1
+
+
+def test_laps_follow_the_driver_across_a_new_car() -> None:
+    roster = AcEvoRoster()
+    join(roster, CAR_A, "Ava Racer", AVA)
+    lap(roster, CAR_A, "1:58.250")
+    join(roster, CAR_B, "Ava Racer", AVA)  # respawn into another car
+    lap(roster, CAR_B, "1:57.000")
+    ava = roster.drivers()[0]
+    assert (ava.laps, ava.best_ms) == (2, 117_000)
+
+
+def test_laps_survive_a_reconnect_but_not_a_new_session() -> None:
+    roster = AcEvoRoster()
+    join(roster, CAR_A, "Ava Racer", AVA)
+    lap(roster, CAR_A, "1:58.250")
+    roster.feed("[2026-12-12 10:06:00.000] [server] [info] [C:1|G:0] "
+                f"[ServerVehicleSystem][{CAR_A}] Destroying Car(0) By ConnectionID "
+                f"(Ava Racer\t{AVA})\r")
+    assert roster.drivers() == []
+    join(roster, CAR_A, "Ava Racer", AVA)
+    assert roster.drivers()[0].best_ms == 118_250
+
+    roster.feed("[2026-12-12 10:30:00.000] [gameplay] [info] TimeAttackRemote "
+                "Practice created\r")
+    ava = roster.drivers()[0]
+    assert (ava.laps, ava.best_ms) == (0, None)
+
+
+def feed_all(roster: AcEvoRoster, lines: list[str]) -> None:
+    for line in lines:
+        roster.feed(line)
+
+
+def test_a_cut_lap_faster_than_the_best_does_not_replace_it() -> None:
+    roster = AcEvoRoster()
+    join(roster, CAR_A, "Ava Racer", AVA)
+    lap(roster, CAR_A, "02:27.654")
+    feed_all(roster, leaderboard_lines((CAR_A, 147_654, 2)))
+    lap(roster, CAR_A, "02:10.000")  # a big cut
+    feed_all(roster, leaderboard_lines((CAR_A, 130_000, 1)))
+    feed_all(roster, leaderboard_lines((CAR_A, 130_000, 1)))  # repeated every split
+    ava = roster.drivers()[0]
+    assert (ava.laps, ava.last_ms, ava.last_valid, ava.best_ms) == (
+        2, 130_000, False, 147_654)
+
+
+def test_one_block_judges_every_car() -> None:
+    roster = AcEvoRoster()
+    join(roster, CAR_A, "Ava Racer", AVA)
+    join(roster, CAR_B, "Sam Drift", SAM)
+    lap(roster, CAR_A, "02:27.654")
+    lap(roster, CAR_B, "02:20.000")
+    feed_all(roster, leaderboard_lines((CAR_A, 147_654, 2), (CAR_B, 140_000, 1)))
+    got = {d.name: (d.last_valid, d.best_ms) for d in roster.drivers()}
+    assert got == {"Ava Racer": (True, 147_654), "Sam Drift": (False, None)}
+
+
+def test_a_block_cut_short_by_the_next_line_still_counts() -> None:
+    roster = AcEvoRoster()
+    join(roster, CAR_A, "Ava Racer", AVA)
+    lap(roster, CAR_A, "02:10.000")
+    block = leaderboard_lines((CAR_A, 130_000, 1))[:-1]  # no closing blank line
+    feed_all(roster, [*block, "[2026-12-12 10:05:01.000] [server] [info] tick\r"])
+    assert roster.drivers()[0].last_valid is False
+
+
+def test_an_unknown_flags_value_leaves_the_lap_unjudged() -> None:
+    roster = AcEvoRoster()
+    join(roster, CAR_A, "Ava Racer", AVA)
+    lap(roster, CAR_A, "02:10.000")
+    feed_all(roster, leaderboard_lines((CAR_A, 130_000, 6)))
+    ava = roster.drivers()[0]
+    assert (ava.last_valid, ava.best_ms) == (None, 130_000)
+
+
+def test_a_verdict_for_an_older_lap_is_ignored() -> None:
+    roster = AcEvoRoster()
+    join(roster, CAR_A, "Ava Racer", AVA)
+    lap(roster, CAR_A, "02:27.654")
+    lap(roster, CAR_A, "02:30.000")  # its verdict has not arrived yet
+    feed_all(roster, leaderboard_lines((CAR_A, 147_654, 1)))
+    ava = roster.drivers()[0]
+    assert (ava.last_valid, ava.best_ms) == (None, 147_654)
+
+
+def test_a_lap_for_an_unknown_car_is_ignored() -> None:
+    roster = AcEvoRoster()
+    join(roster, CAR_A, "Ava Racer", AVA)
+    lap(roster, CAR_B, "1:58.250")
+    assert roster.drivers()[0].laps == 0
+
+
+@pytest.mark.parametrize("text, ms", [
+    ("02:27.654", 147_654),  # as the server writes it
+    ("1:58.250", 118_250),
+    ("0:59.5", 59_500),
+    ("12:03.007", 723_007),
+    ("1:02:03.456", 3_723_456),
+])
+def test_lap_time_parsing(text: str, ms: int) -> None:
+    roster = AcEvoRoster()
+    join(roster, CAR_A, "Ava Racer", AVA)
+    lap(roster, CAR_A, text)
+    assert roster.drivers()[0].best_ms == ms

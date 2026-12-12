@@ -46,9 +46,10 @@ them straight back up.
 its whole configuration as two deflate+base64 blobs on the command line. The
 container entrypoint rebuilds them from the mounted `server_launcher.json` every
 time it starts, so applying a config edit is a plain `docker restart`. Only what is
-fixed at create time (published ports, network mode, mounts) needs a new container:
-`docker_ctl._stale` decides, `restart()` and `start()` recreate when it says so, and
-the edit page warns beforehand.
+fixed at create time (published ports, network mode, mounts, the log size limit, and
+the image itself) needs a new container: `docker_ctl._stale` returns the reason,
+`restart()` and `start()` recreate when it gives one, and the edit page shows that
+reason beforehand. Recreating clears the container's log.
 
 The manager creates *sibling* containers on the host daemon, so every bind source it
 declares must be a host path: that is what `HOST_DATA_DIR` and `HOST_LIBRARY_DIR` in
@@ -69,9 +70,11 @@ than in a spawned container. The GUI shows a code box when the prompt appears.
 | `manager/app/main.py` | `create_app()`: wires settings and services into the app. |
 | `manager/app/routes/` | HTTP routes, one module per page. Thin by design. |
 | `manager/app/services/` | What the routes call: instance lifecycle and validation, mod handling, player counts. |
+| `manager/app/services/roster.py` | Follows each running server's log to keep its Players list current. |
 | `manager/app/web.py` | Rendering, toasts, asset URLs. |
-| `manager/app/games/base.py` | The `GameAdapter` seam. |
+| `manager/app/games/base.py` | The `GameAdapter` seam, plus the `Roster` and `Driver` types. |
 | `manager/app/games/acevo.py` | Everything AC-EVO-specific, including the player-count probe. |
+| `manager/app/games/acevo_log.py` | Rebuilds who is on an AC EVO server, and their laps, from its log. |
 | `manager/app/steam.py` | steamcmd provisioning, pty runner, Guard handling. |
 | `manager/app/mods.py` | The mod store: packages, uploads, hardened extraction. |
 | `manager/app/games/kspkg.py` | Reads car metadata out of a packfile. |
@@ -98,6 +101,9 @@ fetched from a CDN -- the GUI works on a LAN with no internet access.
 * The server list polls one endpoint every 5 s for each card's status and player
   count, swapped in out of band so the rest of the card is left alone. Polling
   pauses while the tab is hidden or an action is in flight.
+* The Players dialog re-fetches its list the same way while it is open; closing it
+  empties it, which ends the poll. Every poll uses `poll_trigger()` from
+  `components/ui.html`, so they all pause under the same conditions.
 * Logs and steamcmd output stream over server-sent events.
 * Static URLs carry a content hash (`app.css?v=...`) and are cached for good;
   pages themselves are `no-store`.
@@ -131,8 +137,18 @@ Freeroam shares none of those session fields. It sends only `freeroam_time_of_da
 `--game-dir` to translate. The names come from the protobuf descriptors in the server
 exe and the conversion from `ServerLauncher.dll`.
 
-`acevo_args.py` is copied into both images: after changing it, rerun `./build.sh`,
-`docker compose up -d`, and recreate any existing server containers.
+Log levels are command-line flags beside the blobs, not part of them:
+`-log_<level>=<loggers>`, one flag per level naming every channel at it, as in
+`-log_debug=server,network -log_off=traffic`. Repeating a flag does not add channels
+(the last one wins), so `log_flags` groups channels by level. `LOG_CHANNELS` holds
+the 18 logger names the exe accepts (tested on 0.10.1), and a level is only ever
+taken from `LOG_LEVELS`, never copied from the file. Gameplay defaults to Debug,
+because lap verdicts are Debug lines (see [Players list](#players-list)).
+
+`acevo_args.py` is copied into both images: after changing it, rerun `./build.sh`
+and `docker compose up -d`. Existing servers pick it up on their next Restart: a
+rebuilt server image is one of `_stale`'s reasons, so each container is recreated,
+and its log cleared.
 
 ## Mods internals
 
@@ -274,9 +290,10 @@ is a *mechanical preset*, and the ids come from the packfile's
 
 So for a packfile whose content folder is `content\cars\<content_id>\`, the id to
 offer is the `<preset_id>` from its `<preset_id>.mechanicalcarpreset` asset, not
-`<content_id>`. Both ids exist and both are real — the server logs the connected car
-by its *content* id (`connected (true) on car <content_id>`) while allowing it by its
-*preset* id — which is exactly why this is easy to get wrong.
+`<content_id>`. Both ids exist and both are real — the server logged the connected
+car by its *content* id (`connected (true) on car <content_id>`, a line build 0.10.1
+no longer writes) while allowing it by its *preset* id — which is exactly why this is
+easy to get wrong.
 
 One mod can declare several mechanical presets, and each is a separately selectable
 car; all of them go into the definition. If a packfile declares none, the id falls
@@ -305,20 +322,96 @@ Servers use host networking, so from inside the manager's container that port is
 on the Docker host, which `docker-compose.yml` maps to `host.docker.internal`.
 `GAME_HOST` overrides it.
 
+## Players list
+
+The HTTP port only counts players, so their names and lap times come from the
+server's console log. `games/acevo_log.py` (`AcEvoRoster`) rebuilds the list from it,
+behind the game-agnostic `Roster` protocol in `games/base.py`.
+
+### Following the log
+
+The log cannot be read on request: Docker deletes it from the oldest end at the
+server's log size limit, so every join or leave rotated out between two requests
+would be lost. Instead `services/roster.py` keeps one thread per running server
+following its log as it is written. A supervisor thread checks every 5 s which
+servers are running.
+
+Nothing is stored, in keeping with the rule that runtime state lives in Docker. A
+follower starts at the container's `StartedAt` and replays the current run before it
+follows, so a manager restart rebuilds every list. A server restart ends the stream
+(Docker ends a follow when its container stops), and the next pass starts a fresh
+roster. Rotation can therefore only lose events while the manager is down; the list
+is checked against the HTTP count, and the dialog says when they disagree.
+
+Two details worth keeping:
+
+- `since` is passed to docker-py as a float: given a `datetime`, it truncates to
+  whole seconds.
+- A line the parser cannot read is logged once and skipped. Ending the follower
+  instead would replay the whole run on the next pass, only to fail on the same line.
+
+### The log size limit
+
+Each server's cap is `log_max_mb` in its `instance.json` (default 250). The container
+gets json-file `max-file: 5` and `max-size: ceil(mb / 5)m`: Docker deletes the oldest
+whole file, so five files lose a fifth of the log at a time. It is fixed at create
+time, and `_stale` compares only the options the manager sets, because the daemon can
+add its own `log-opts` defaults (`daemon.json`) to a container's config.
+
+### What it reads (build 0.10.1)
+
+| Line | Channel | Means |
+|---|---|---|
+| `Car [<car id>] #<n> for driver <name> [<steam id>]` | server | Joined, or respawned into a new car. |
+| `Destroying Car(<n>) By ConnectionID (<name><TAB><steam id>)` | server | Left. |
+| `Destroying Car(<n>) By ID (...)` | server | A respawn or a car change: **not** a leave. |
+| `Start Server <name>` | server | A new run. `docker logs` keeps earlier runs of the same container. |
+| `loading season ...`, `TimeAttackRemote Practice created` | gameplay | A new session: lap times reset. Also logged after `Restart Season`, which the server does when its last driver leaves. |
+| `New lap carId <car id>: MM:SS.mmm` | gameplay, Info | A completed lap, cut laps included. An out-lap from the pits logs `Couldn't create lap from opensplits` instead. |
+| `[Leaderboard]: lines { ... }` | gameplay, Debug | The verdict on each car's last lap. |
+
+Drivers are keyed by Steam ID, not by car, because a respawn gives the same driver a
+new car id. Lap stats outlive a disconnect, so a driver who rejoins in the same
+session keeps their best lap.
+
+The leaderboard block is protobuf text format over several lines, and only the first
+has the log prefix; it ends with a blank line. Its `car_id {a, b}` is the car id as
+two decimal 64-bit halves, which joined as hex give the id the other lines print.
+`car_state.last_lap.flags` is 2 for a clean lap and 1 for a cut one, which the server
+also leaves out of `best_personal_lap`. Every block repeats the verdict, so only the
+first one after a lap counts. At gameplay Info there are no blocks: laps stay
+unjudged and all of them count toward Best, which is why gameplay defaults to Debug.
+
+`tests/fixtures/logs/` holds real captures with names, Steam IDs and car ids
+replaced. Keep any new capture anonymized the same way.
+
+### What it cannot say
+
+Which car a driver is in. Build 0.10.1 no longer writes the `connected (true) on car`
+line, and the car id in the join line is a random GUID: all 14 seen carry the UUID
+version 4 and variant bits. It is stable for one player's car, even across servers,
+but it is not derived from the model. No channel named the model at Debug or Trace
+for a lone driver joining; whether `messages` at Debug does once a second player is
+connected is untested.
+
 ## Tests
 
 No Docker daemon, game install or Steam account is needed. The tests run against:
 
 * `tests/fixtures/game/` -- a miniature dedicated-server install (a few cars and
   tracks, same file shapes as the real one);
+* `tests/fixtures/logs/` -- anonymized server logs for the Players list parser;
 * `FakeDocker` (`tests/fakes.py`) -- an in-memory daemon that fails loudly if any
-  code path tries to reach a real one;
+  code path tries to reach a real one. Its log follows stay open while the container
+  runs and end when it stops, as the daemon's do;
+* `StubDockerClient` -- just enough of docker-py's client for `DockerController`'s
+  own logic (creating, staleness) to run with no daemon;
 * `StubGameServer` -- answers like a server's HTTP status port, for player counts;
 * `tests/fake_steamcmd/steamcmd.sh` -- prompts for Steam Guard like the real thing.
 
 | Layer | Where | What |
 |---|---|---|
-| Unit | `tests/test_*.py` | encoder, packfiles, mod store, steamcmd job, helpers |
+| Unit | `tests/test_*.py` | encoder, packfiles, mod store, log parser, roster watcher, steamcmd job, helpers |
 | Routes | `tests/test_*_routes.py` | every route and error path, in-process |
 | Browser | `tests/browser/` | every page in headless Chromium: clicks, swaps, streams, dialogs |
 | End to end | `tests/test_steam_e2e.py` | real uvicorn + steamcmd under a pty |

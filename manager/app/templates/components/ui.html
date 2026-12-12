@@ -7,6 +7,12 @@
 
 {% macro spinner() -%}<span class="spinner" aria-hidden="true"></span>{%- endmacro %}
 
+{# hx-trigger for a live view: every 5 s, paused while the tab is hidden or an
+   action is in flight. #}
+{% macro poll_trigger() -%}
+every 5s [document.visibilityState === 'visible' && !document.querySelector('.htmx-request')]
+{%- endmacro %}
+
 {# A POST button that works with or without JavaScript. With HTMX the response
    replaces `target`; without it the browser follows the redirect. #}
 {% macro action(url, label, icon_name, target, kind="", testid="", confirm=None,
@@ -45,6 +51,7 @@
 
 {# One scalar config field, rendered from the adapter's Field description. #}
 {% macro field(field, value) -%}
+{% if value is none and field.default is not none %}{% set value = field.default %}{% endif %}
 {% if field.kind == "bool" %}
   <div class="field check">
     <input type="checkbox" id="{{ field.path }}" name="{{ field.path }}"

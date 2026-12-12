@@ -126,12 +126,14 @@ def test_missing_game_warning_links_to_steam(signed_in, new_instance, settings) 
 def test_recreate_warning_and_notice(signed_in, new_instance, docker) -> None:
     instance = new_instance()
     docker.set_state(instance, "running")
-    docker.stale = True
+    docker.stale = "its ports changed"
     page = signed_in.goto(f"/instances/{instance.id}/edit")
-    expect(page.get_by_text("because its ports or mounts no longer match")).to_be_visible()
+    expect(page.get_by_test_id("recreate-warning")).to_contain_text(
+        "because its ports changed.")
     page.fill('[name="Server.ServerName"]', "Changed")
     page.get_by_test_id("save").click()
-    signed_in.toast("The container will be recreated on the next Restart")
+    signed_in.toast("The container will be recreated on the next Restart rather "
+                    "than simply restarted, because its ports changed.")
 
 
 # -- failures, expiry, toasts, polling ------------------------------------------ #

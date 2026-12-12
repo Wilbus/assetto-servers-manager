@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-from docker.errors import NotFound
 
 from app.config import load_settings
 from app.docker_ctl import MISSING, DockerController, Status, _status_from_summary
@@ -11,6 +10,7 @@ from app.services.instances import InstanceRow
 from app.services.players import PlayerProbe
 from app.util.dotpath import get_path, set_path
 from app.util.text import strip_ansi, visible_line
+from fakes import StubDockerClient
 
 # -- dotpath -------------------------------------------------------------------- #
 
@@ -68,31 +68,6 @@ def test_status_keeps_a_short_id() -> None:
                                  "Status": "Up"}).container_id == "abc123def456"
 
 
-class _Listed:
-    def __init__(self, attrs):
-        self.attrs = attrs
-
-
-class _Client:
-    """Just enough of docker.DockerClient for statuses() and create()."""
-
-    def __init__(self, rows=()):
-        self.rows = rows
-        self.created: dict = {}
-        self.containers = self
-
-    def list(self, all=False, sparse=False, filters=None):
-        assert all and sparse, "statuses() must be one cheap list call"
-        return [_Listed(row) for row in self.rows]
-
-    def get(self, name):
-        raise NotFound(name)
-
-    def create(self, **kwargs):
-        self.created = kwargs
-        return object()
-
-
 def _controller(settings, client) -> DockerController:
     controller = DockerController(settings, store=None)
     controller._client = client
@@ -100,7 +75,7 @@ def _controller(settings, client) -> DockerController:
 
 
 def test_statuses_are_keyed_by_container_name(settings) -> None:
-    client = _Client([
+    client = StubDockerClient([
         {"Names": ["/acevo-one"], "State": "running", "Status": "Up 1 minute"},
         {"Names": ["/acevo-two"], "State": "exited", "Status": "Exited (1) now"},
     ])
@@ -118,7 +93,7 @@ def test_server_image_setting_is_used(settings, services, new_instance) -> None:
     cfg = services.store.load_config(instance)
     for image, expected in (("", "acevo-server:latest"),
                             ("registry.local/acevo:test", "registry.local/acevo:test")):
-        client = _Client()
+        client = StubDockerClient()
         controller = DockerController(replace(settings, server_image=image),
                                       services.store)
         controller._client = client
@@ -189,3 +164,23 @@ def test_settings_require_a_password(monkeypatch) -> None:
     monkeypatch.delenv("ADMIN_PASSWORD", raising=False)
     with pytest.raises(RuntimeError, match="ADMIN_PASSWORD"):
         load_settings()
+
+
+# -- time formatting ------------------------------------------------------------- #
+
+
+def test_format_lap() -> None:
+    from app.util.text import format_lap
+    assert format_lap(None) == "—"
+    assert format_lap(118_250) == "1:58.250"
+    assert format_lap(59_005) == "0:59.005"
+    assert format_lap(3_723_456) == "1:02:03.456"
+
+
+def test_format_duration() -> None:
+    from app.util.text import format_duration
+    assert format_duration(-5) == "just now"
+    assert format_duration(59) == "just now"
+    assert format_duration(60) == "1 min"
+    assert format_duration(59 * 60 + 59) == "59 min"
+    assert format_duration(3 * 3600 + 5 * 60) == "3 h 05 min"

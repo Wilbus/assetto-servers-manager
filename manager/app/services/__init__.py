@@ -12,6 +12,7 @@ from ..steam import SteamCmd
 from .instances import InstanceService
 from .mods import ModService
 from .players import PlayerProbe
+from .roster import RosterWatcher
 
 
 @dataclass
@@ -22,5 +23,6 @@ class Services:
     docker: DockerController
     steam: SteamCmd
     players: PlayerProbe
+    roster: RosterWatcher
     instances: InstanceService
     mods: ModService

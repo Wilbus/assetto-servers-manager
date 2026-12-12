@@ -12,14 +12,21 @@ from dataclasses import dataclass, field
 
 from ..config import Settings
 from ..docker_ctl import MISSING, DockerController, DockerError, Status
-from ..games import PortSpec
-from ..instances import Instance, InstanceError, InstanceStore
+from ..games import Driver, PortSpec
+from ..instances import (
+    LOG_MAX_MB_RANGE,
+    Instance,
+    InstanceError,
+    InstanceStore,
+    parse_log_max_mb,
+)
 from ..steam import is_installed
 from ..util.dotpath import get_path
 from .players import PlayerProbe
+from .roster import RosterWatcher
 
 RECREATE_NOTICE = ("The container will be recreated on the next Restart rather than "
-                   "simply restarted.")
+                   "simply restarted, because {}.")
 
 
 class PreflightError(InstanceError):
@@ -55,10 +62,35 @@ class InstanceRow:
 
 
 @dataclass
+class PlayersView:
+    """What the Players list shows for one server."""
+
+    row: InstanceRow               # status, the server's own count, the cap
+    supported: bool                # the game can list players from its log
+    drivers: list[Driver] | None   # None: not running, or not read yet
+    has_laps: bool                 # show the lap columns (not in freeroam)
+
+    @property
+    def fastest_ms(self) -> int | None:
+        best = [d.best_ms for d in self.drivers or [] if d.best_ms is not None]
+        return min(best) if best else None
+
+    @property
+    def count_mismatch(self) -> bool:
+        """The server counts a different number of players than the log names:
+        someone still loading in, or an event missed while the manager was down."""
+        return (self.drivers is not None and self.row.players is not None
+                and self.row.players != len(self.drivers))
+
+
+@dataclass
 class SaveResult:
     cfg: dict                      # what was submitted, so a rejected form keeps it
     errors: list[str] = field(default_factory=list)
     notice: str | None = None
+    # The Instance section as typed (display name, log size limit). Those live in
+    # instance.json, not in cfg, so a rejected form needs them handed back too.
+    instance_form: dict[str, str] = field(default_factory=dict)
 
     @property
     def saved(self) -> bool:
@@ -67,11 +99,13 @@ class SaveResult:
 
 class InstanceService:
     def __init__(self, settings: Settings, store: InstanceStore,
-                 docker: DockerController, players: PlayerProbe) -> None:
+                 docker: DockerController, players: PlayerProbe,
+                 roster: RosterWatcher) -> None:
         self.settings = settings
         self.store = store
         self.docker = docker
         self.players = players
+        self.roster = roster
 
     # -- reading -------------------------------------------------------------
 
@@ -110,6 +144,26 @@ class InstanceService:
     def row(self, instance: Instance) -> InstanceRow:
         return self.rows([instance])[0]
 
+    def players_view(self, instance: Instance) -> PlayersView:
+        """Who is on a server: names from its log (followed live by the roster
+        watcher), checked against the count the server itself reports."""
+        row = self.row(instance)
+        if not self.roster.supports(instance):
+            return PlayersView(row=row, supported=False, drivers=None, has_laps=False)
+        try:
+            cfg = self.store.load_config(instance)
+        except InstanceError:
+            cfg = {}
+        has_laps = bool(cfg) and instance.adapter.has_laps(cfg)
+
+        drivers = self.roster.snapshot(instance) if row.running else None
+        if drivers is not None and has_laps:
+            # Fastest first, then drivers without a lap yet; a stable sort keeps
+            # each group in join order.
+            drivers = sorted(drivers, key=lambda d: (d.best_ms is None, d.best_ms or 0))
+        return PlayersView(row=row, supported=True, drivers=drivers,
+                           has_laps=has_laps)
+
     def preflight(self, instance: Instance, cfg: dict) -> list[str]:
         """Every reason this config should not be saved or started.
 
@@ -133,16 +187,17 @@ class InstanceService:
         game_dir = self.store.game_dir(instance)
         installed = is_installed(game_dir, instance.adapter.executable)
         try:
-            needs_recreate = self.docker.needs_recreate(instance, cfg)
+            recreate_reason = self.docker.needs_recreate(instance, cfg)
         except DockerError:
-            needs_recreate = False
+            recreate_reason = None
         return {
             "instance": instance,
             "cfg": cfg,
             "installed": installed,
             "game_dir": game_dir,
             "row": self.row(instance),
-            "needs_recreate": needs_recreate,
+            "recreate_reason": recreate_reason,
+            "log_max_mb_range": LOG_MAX_MB_RANGE,
             "get": get_path,
             **instance.adapter.edit_context(cfg, self._catalog(instance, installed)),
         }
@@ -164,29 +219,42 @@ class InstanceService:
                                                                      installed))}
 
     def save(self, instance: Instance, form: dict[str, list[str]]) -> SaveResult:
+        typed = {name: form[name][0] for name in ("display_name", "log_max_mb")
+                 if form.get(name)}
         saved_cfg = self.store.load_config(instance)
         try:
             cfg = instance.adapter.apply_form(deepcopy(saved_cfg), form)
         except ValueError as exc:  # a number field that is not a number
-            return SaveResult(saved_cfg, [f"Invalid value: {exc}"])
+            return SaveResult(saved_cfg, [f"Invalid value: {exc}"],
+                              instance_form=typed)
 
-        if errors := self.preflight(instance, cfg):
-            return SaveResult(cfg, errors)
+        # Every check runs before anything is written, so a rejected form never
+        # leaves the config saved and instance.json not (or the other way round).
+        errors: list[str] = []
+        log_max_mb = instance.log_max_mb
+        if "log_max_mb" in typed:
+            try:
+                log_max_mb = parse_log_max_mb(typed["log_max_mb"])
+            except ValueError as exc:
+                errors.append(str(exc))
+        errors += self.preflight(instance, cfg)
+        if errors:
+            return SaveResult(cfg, errors, instance_form=typed)
         try:
             self.store.save_config(instance, cfg)
         except InstanceError as exc:
-            return SaveResult(cfg, [str(exc)])
+            return SaveResult(cfg, [str(exc)], instance_form=typed)
 
-        if display := (form.get("display_name") or [""])[0].strip():
+        if display := typed.get("display_name", "").strip():
             instance.name = display
-            self.store.save_meta(instance)
+        instance.log_max_mb = log_max_mb
+        self.store.save_meta(instance)
 
         try:
-            notice = RECREATE_NOTICE if self.docker.needs_recreate(instance, cfg) \
-                else None
+            reason = self.docker.needs_recreate(instance, cfg)
         except DockerError:
-            notice = None
-        return SaveResult(cfg, notice=notice)
+            reason = None
+        return SaveResult(cfg, notice=RECREATE_NOTICE.format(reason) if reason else None)
 
     def preview(self, instance: Instance) -> str:
         return instance.adapter.preview(self.store.load_config(instance),

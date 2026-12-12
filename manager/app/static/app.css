@@ -428,6 +428,7 @@ input[type="file"] { padding: 0.4rem; background: var(--surface-2); }
   gap: 1rem 1.25rem;
 }
 .field.wide { grid-column: 1 / -1; }
+.section-hint { margin: -0.4rem 0 0.8rem; }
 .field.check { display: flex; align-items: center; gap: 0.6rem; padding-top: 1.55rem; }
 .field.check label { margin: 0; }
 .stack > * + * { margin-top: 1rem; }
@@ -612,19 +613,45 @@ details.more[open] summary { margin-bottom: 0.5rem; }
 .toast-leave { transition: opacity 0.15s ease; }
 .toast-leave-end { opacity: 0; }
 
-dialog.confirm {
-  width: min(440px, calc(100vw - 2rem));
-  padding: 1.25rem 1.35rem 1.1rem;
+dialog.confirm, dialog.players-dialog {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface);
   color: var(--text);
   box-shadow: var(--shadow-lg);
 }
-dialog.confirm::backdrop { background: rgb(10 12 18 / 45%); backdrop-filter: blur(2px); }
+dialog.confirm::backdrop, dialog.players-dialog::backdrop {
+  background: rgb(10 12 18 / 45%);
+  backdrop-filter: blur(2px);
+}
+dialog.confirm {
+  width: min(440px, calc(100vw - 2rem));
+  padding: 1.25rem 1.35rem 1.1rem;
+}
 dialog.confirm h2 { margin: 0 0 0.5rem; font-size: 1.05rem; }
 dialog.confirm p { margin: 0 0 1.2rem; color: var(--muted); white-space: pre-line; }
 dialog.confirm .actions { justify-content: flex-end; }
+
+/* -- players --------------------------------------------------------------- */
+
+dialog.players-dialog { width: min(640px, calc(100vw - 2rem)); padding: 0; }
+dialog.players-dialog .players-list { padding: 1.1rem 1.25rem 1.2rem; }
+.players-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 0.85rem;
+}
+.players-head h2 { margin: 0; font-size: 1.05rem; }
+.players-head .players { margin: 0.2rem 0 0; }
+.players-close { display: none; }
+dialog .players-close { display: block; margin: -0.3rem -0.4rem 0 0; }
+.players-list > p { margin: 0.25rem 0; }
+.players-list > .alert { margin: 0.75rem 0 0; }
+.players-table .num { text-align: right; white-space: nowrap; }
+.players-table td.fastest { color: var(--accent); font-weight: 650; }
+.players-table .lap-invalid { color: var(--danger); text-decoration-thickness: 1.5px; }
 
 /* -- login ----------------------------------------------------------------- */
 

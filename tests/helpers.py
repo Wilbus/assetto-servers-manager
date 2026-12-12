@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 import os
 import socket
+import time
 from pathlib import Path
 
 from app.config import Settings
@@ -109,3 +110,48 @@ def edit_form(adapter, track_event: dict, **overrides) -> dict:
     }
     form.update(overrides)
     return form
+
+
+def wait_for(check, timeout: float = 2.0):
+    """Poll `check` until it returns something truthy, and return that."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if (value := check()):
+            return value
+        time.sleep(0.01)
+    raise AssertionError("condition not met in time")
+
+
+# -- AC EVO server log lines, as the Players list reads them ----------------------- #
+#
+# Same shapes as the anonymized captures in fixtures/logs, \r endings included.
+
+AVA, MID, SAM = "76561198000000001", "76561198000000002", "76561198000000003"
+CAR_A = "a1a1a1a1a1a1a1a1-b1b1b1b1b1b1b1b1"
+CAR_B = "a2a2a2a2a2a2a2a2-b2b2b2b2b2b2b2b2"
+CAR_C = "a3a3a3a3a3a3a3a3-b3b3b3b3b3b3b3b3"
+
+
+def join_line(name: str, steam_id: str, car: str = CAR_A,
+              stamp: str = "2026-12-12 10:00:00.000") -> str:
+    return f"[{stamp}] [server] [info] Car [{car}] #0 for driver {name} [{steam_id}]\r"
+
+
+def lap_line(car: str, lap_time: str, stamp: str = "2026-12-12 10:05:00.000") -> str:
+    return f"[{stamp}] [gameplay] [info] New lap carId {car}: {lap_time}\r"
+
+
+def leaderboard_lines(*cars: tuple[str, int, int]) -> list[str]:
+    """A [Leaderboard] block as the server prints it at gameplay Debug, one entry
+    per (car id, last lap ms, last lap flags), ending in its blank line."""
+    lines = ["[2026-12-12 10:05:00.010] [gameplay] [debug] [Leaderboard]: lines {"]
+    for i, (car, ms, flags) in enumerate(cars):
+        a, b = (int(half, 16) for half in car.split("-"))
+        if i:
+            lines.append("lines {")
+        lines += ["  car_id {", f"    a: {a}", f"    b: {b}", "  }",
+                  "  laps: 1", "  car_state {", "    last_lap {",
+                  "      splits: 60378", f"      laptime_ms: {ms}",
+                  f"      flags: {flags}", "    }", "    best_personal_lap {",
+                  "    }", "    current_flags: 2", "  }", "  is_connected: true", "}"]
+    return [*lines, "\r"]
