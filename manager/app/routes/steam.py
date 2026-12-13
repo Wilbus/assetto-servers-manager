@@ -1,17 +1,21 @@
-"""Installing games with steamcmd, followed live over SSE."""
+"""Installing games with steamcmd, followed live over SSE; and players' Steam
+avatars, for the Players list."""
 
 from __future__ import annotations
 
 import json
 
-from fastapi import APIRouter, Depends, Form, Request
-from fastapi.responses import HTMLResponse, PlainTextResponse, StreamingResponse
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi.responses import HTMLResponse, PlainTextResponse, Response, StreamingResponse
 
 from ..auth import requires_auth
 from ..games import DEFAULT_GAME, all_adapters, get_adapter, resolve_game_dir
+from ..services.avatars import is_steam_id
 from ..steam import Job, SteamError, is_installed
 from ..streams import SSE_HEADERS, drain, sse
-from ..web import Svc, Toast, is_htmx, notify, redirect, render, trigger
+from ..web import STATIC_DIR, Svc, Toast, is_htmx, notify, redirect, render, trigger
+
+AVATAR_PLACEHOLDER = (STATIC_DIR / "avatar.svg").read_bytes()
 
 router = APIRouter(dependencies=[Depends(requires_auth)])
 
@@ -133,3 +137,25 @@ async def steam_job_stream(services: Svc):
 
     return StreamingResponse(events(), media_type="text/event-stream",
                              headers=SSE_HEADERS)
+
+
+# -- avatars ------------------------------------------------------------------ #
+
+
+@router.get("/steam/avatars/{steam_id}")
+def avatar(steam_id: str, services: Svc) -> Response:
+    """A player's Steam avatar, or a placeholder when it cannot be had right now.
+
+    The browser keeps either for as long as the manager does, so a Players list
+    re-rendered every 5 s does not ask again.
+    """
+    if not is_steam_id(steam_id):
+        raise HTTPException(status_code=404)
+    avatars = services.avatars
+    found = avatars.get(steam_id)
+    if found is None:
+        body, media_type, max_age = AVATAR_PLACEHOLDER, "image/svg+xml", avatars.failure_ttl
+    else:
+        body, media_type, max_age = found.body, found.content_type, avatars.ttl
+    return Response(body, media_type=media_type,
+                    headers={"Cache-Control": f"private, max-age={int(max_age)}"})

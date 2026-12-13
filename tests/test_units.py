@@ -160,6 +160,15 @@ def test_settings_from_the_environment(monkeypatch) -> None:
     assert (settings.game_host, settings.server_image) == ("172.17.0.1", "mine:1")
 
 
+def test_steam_api_key_is_optional(monkeypatch) -> None:
+    monkeypatch.setenv("ADMIN_PASSWORD", "x")
+    monkeypatch.setenv("SESSION_SECRET", "s")
+    monkeypatch.delenv("STEAM_API_KEY", raising=False)
+    assert load_settings().steam_api_key == ""
+    monkeypatch.setenv("STEAM_API_KEY", " abc123\n")  # as pasted into .env
+    assert load_settings().steam_api_key == "abc123"
+
+
 def test_settings_require_a_password(monkeypatch) -> None:
     monkeypatch.delenv("ADMIN_PASSWORD", raising=False)
     with pytest.raises(RuntimeError, match="ADMIN_PASSWORD"):

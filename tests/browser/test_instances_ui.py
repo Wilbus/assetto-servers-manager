@@ -127,9 +127,18 @@ def test_unknown_instance_page(signed_in) -> None:
     expect(page.get_by_test_id("error-page")).to_contain_text("No such instance")
 
 
+def avatar_width(dialog, steam_id: str) -> int:
+    """The decoded width of a driver's avatar, once it has loaded."""
+    img = dialog.locator(f'[data-player="{steam_id}"] [data-testid="avatar"]')
+    img.page.wait_for_function("i => i.complete && i.naturalWidth > 0",
+                               arg=img.element_handle())
+    return img.evaluate("i => i.naturalWidth")
+
+
 def test_players_dialog_lists_who_is_on(signed_in, services, new_instance, docker,
-                                        game_server) -> None:
+                                        game_server, steam_web) -> None:
     instance = new_instance("Practice", http_port=game_server.port)
+    steam_web.add_player(AVA)  # mid night's lookup fails, as if offline
     docker.logs[instance.id] = [join_line("Ava Racer", AVA, CAR_A),
                                 join_line("mid night", MID, CAR_B)]
     docker.set_state(instance, "running")
@@ -147,6 +156,8 @@ def test_players_dialog_lists_who_is_on(signed_in, services, new_instance, docke
         expect(dialog).to_contain_text("Ava Racer")
         expect(dialog).to_contain_text("mid night")
         expect(dialog.get_by_test_id("players-mismatch")).to_have_count(0)
+        assert avatar_width(dialog, AVA) == 4      # the stand-in Steam avatar
+        assert avatar_width(dialog, MID) == 64     # the placeholder
 
         # The list refreshes itself while open: the server now counts a third
         # player the log has not named yet.

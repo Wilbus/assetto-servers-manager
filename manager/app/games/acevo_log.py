@@ -258,7 +258,7 @@ class AcEvoRoster:
             self._drivers[steam_id] = replace(current, name=name)
         else:
             self._drivers[steam_id] = Driver(
-                player_id=steam_id, name=name, joined=joined,
+                player_id=steam_id, name=name, joined=joined, steam_id=steam_id,
                 profile_url=f"https://steamcommunity.com/profiles/{steam_id}")
 
     def reports_cars(self) -> bool | None:

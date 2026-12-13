@@ -32,6 +32,7 @@ services:
       SESSION_SECRET: ${SESSION_SECRET:-}
       STEAM_USER: ${STEAM_USER:-}
       STEAM_PASS: ${STEAM_PASS:-}
+      STEAM_API_KEY: ${STEAM_API_KEY:-}
       SERVER_IMAGE: ${SERVER_IMAGE:-acevo-server:latest}
       GAME_HOST: ${GAME_HOST:-host.docker.internal}
       DATA_DIR: /data

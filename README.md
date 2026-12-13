@@ -30,6 +30,7 @@ acevo-manager  (the only long-running service)
 
 ```bash
 cp .env.example .env      # set ADMIN_PASSWORD, SESSION_SECRET, STEAM_*, STEAM_LIBRARY_DIR
+                          # (STEAM_API_KEY is optional: see Player count)
 ./build.sh                # docker-wine → acevo-server → acevo-manager
 docker compose up -d
 ```
@@ -167,6 +168,19 @@ Any other level is allowed, but the edit page warns about it, and the Players li
 says so when the running server was started without it. A change applies with Save,
 then Restart. A car appears 5 to 20 seconds after its driver joins, and about 3
 seconds after a car change.
+
+Each driver's Steam avatar is shown beside their name. The manager fetches it from
+Steam, so it needs internet access for that, though the browser does not. Without
+it, or for a profile Steam cannot find, a grey placeholder shows instead.
+
+For reliable avatars, set `STEAM_API_KEY` in `.env` to a Steam Web API key. Get one
+at <https://steamcommunity.com/dev/apikey>; the domain it asks for can be anything.
+The account needs the Steam Guard Mobile Authenticator and at least $5 spent in the
+Steam store. Without a key the manager reads Steam's public profile pages, which
+Steam rate-limits per IP: when it does, avatars show as placeholders and lookups pause
+for about 10 minutes. A key Steam refuses is reported in the manager's log
+(`docker compose logs manager`). Treat the key like a password: anyone holding it can
+read the account's trade offers. A change applies with `docker compose up -d`.
 
 At Debug the messages channel would fill the log fast, so each server drops its
 routine traffic (clock updates, car state passed between drivers) before it reaches

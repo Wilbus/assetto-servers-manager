@@ -72,6 +72,7 @@ than in a spawned container. The GUI shows a code box when the prompt appears.
 | `manager/app/routes/` | HTTP routes, one module per page. Thin by design. |
 | `manager/app/services/` | What the routes call: instance lifecycle and validation, mod handling, player counts. |
 | `manager/app/services/roster.py` | Follows each running server's log to keep its Players list current. |
+| `manager/app/services/avatars.py` | Looks up and caches each driver's Steam avatar for the Players list. |
 | `manager/app/web.py` | Rendering, toasts, asset URLs. |
 | `manager/app/games/base.py` | The `GameAdapter` seam, plus the `Roster` and `Driver` types. |
 | `manager/app/games/acevo.py` | Everything AC-EVO-specific, including the player-count probe. |
@@ -106,6 +107,8 @@ fetched from a CDN -- the GUI works on a LAN with no internet access.
   empties it, which ends the poll. Every poll uses `poll_trigger()` from
   `components/ui.html`, so they all pause under the same conditions.
 * Logs and steamcmd output stream over server-sent events.
+* Steam avatars in the Players list come from the manager, not straight from Steam
+  (see [Avatars](#avatars)), so the browser still needs nothing from the internet.
 * Static URLs carry a content hash (`app.css?v=...`) and are cached for good;
   pages themselves are `no-store`.
 
@@ -456,9 +459,56 @@ line has rotated away, a messages line at Debug or Trace still shows cars are on
 with neither, the list gives no advice. The advice itself comes from the adapter
 (`cars_advice`), so the template stays game-neutral.
 
+### Avatars
+
+The log has each driver's Steam ID but not their avatar. A roster sets
+`Driver.steam_id`, and the list then shows `/steam/avatars/<id>`, which
+`services/avatars.py` answers. It finds the avatar's URL in one of two places, then
+fetches the image the same way:
+
+| | With `STEAM_API_KEY` | Without |
+|---|---|---|
+| Asks | `api.steampowered.com/ISteamUser/GetPlayerSummaries/v2/` | `steamcommunity.com/profiles/<id>?xml=1` |
+| Reads | `response.players[]`, the entry whose `steamid` is this player | `<avatarMedium>` |
+| Limit | 100,000 calls a day per key | per IP and unpublished; has answered this manager 429 |
+| Unknown ID | left out of `players` | an `<error>` document |
+
+Both name the avatar of a private profile, and both give the 64 px one, which stays
+sharp at 24 px on a high-DPI screen. One player per call: images load lazily and are
+kept an hour, so even 500 players is about 12,000 calls a day. A refused key does
+**not** fall back to the profile page, which would hide the mistake and lean on the
+limit the key exists to avoid.
+
+The manager fetches it, not the browser, for three reasons: neither answer has CORS
+headers, so a browser could not read it; a browser never contacts Steam; and one with
+no internet access still gets avatars if the manager has it.
+
+An avatar is kept in memory for an hour and a failure for five minutes, so an offline
+manager does not wait on Steam for every row of every refresh. The browser is told to
+cache either for as long, which is what keeps the 5 s re-render from asking again.
+A failure, an unknown ID or an answer from Steam that cannot be read gets
+`static/avatar.svg`. Only an `https` image on `*.steamstatic.com` is fetched, and
+only JPEG, PNG, GIF or WebP is served: an SVG from the manager's own origin could
+carry script.
+
+When Steam says to stop, every lookup pauses, not just that player's, so retries do
+not prolong the block: a 429 from either source for its `Retry-After` in seconds
+(between a minute and an hour) or else 10 minutes, and a 403 to a key for an hour.
+Only the lookup's refusals count. The CDN can 403 a missing image, which says nothing
+about the key. Cached avatars still show during a pause, and each pause logs one
+warning.
+
+The Web API takes the key in the query string, so no URL and no exception carrying one
+is logged, `http_get`'s errors leave the URL out, and `Settings` keeps the key out of
+its `repr`.
+
+In tests, `FakeSteamWeb` (`tests/fakes.py`) stands in for Steam, Web API included, and
+refuses any URL it has not been given.
+
 ## Tests
 
-No Docker daemon, game install or Steam account is needed. The tests run against:
+No Docker daemon, game install, Steam account or internet access is needed. The
+tests run against:
 
 * `tests/fixtures/game/` -- a miniature dedicated-server install (a few cars and
   tracks, same file shapes as the real one);
@@ -469,11 +519,14 @@ No Docker daemon, game install or Steam account is needed. The tests run against
 * `StubDockerClient` -- just enough of docker-py's client for `DockerController`'s
   own logic (creating, staleness) to run with no daemon;
 * `StubGameServer` -- answers like a server's HTTP status port, for player counts;
+* `FakeSteamWeb` -- Steam's profile documents, Web API and avatar CDN, for the
+  Players list's avatars: offline for any player not given one, and able to
+  rate-limit or refuse a key;
 * `tests/fake_steamcmd/steamcmd.sh` -- prompts for Steam Guard like the real thing.
 
 | Layer | Where | What |
 |---|---|---|
-| Unit | `tests/test_*.py` | encoder, packfiles, mod store, log parser, roster watcher, steamcmd job, helpers |
+| Unit | `tests/test_*.py` | encoder, packfiles, mod store, log parser, roster watcher, avatars, steamcmd job, helpers |
 | Routes | `tests/test_*_routes.py` | every route and error path, in-process |
 | Browser | `tests/browser/` | every page in headless Chromium: clicks, swaps, streams, dialogs |
 | End to end | `tests/test_steam_e2e.py` | real uvicorn + steamcmd under a pty |

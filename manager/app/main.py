@@ -24,6 +24,7 @@ from .instances import InstanceError, InstanceNotFound, InstanceStore
 from .mods import ModError
 from .routes import ROUTERS
 from .services import Services
+from .services.avatars import SteamAvatars
 from .services.instances import InstanceService
 from .services.mods import ModService
 from .services.players import PlayerProbe
@@ -38,7 +39,8 @@ USER_ERRORS = (InstanceError, ModError, SteamError, DockerError)
 def build_services(settings: Settings, *, docker: DockerController | None = None,
                    steam: SteamCmd | None = None,
                    players: PlayerProbe | None = None,
-                   roster: RosterWatcher | None = None) -> Services:
+                   roster: RosterWatcher | None = None,
+                   avatars: SteamAvatars | None = None) -> Services:
     # The mod store has to exist before the first upload or catalog read; nothing
     # else creates it, and an absent directory would silently mean "no mods".
     settings.mods_dir.mkdir(parents=True, exist_ok=True)
@@ -54,6 +56,7 @@ def build_services(settings: Settings, *, docker: DockerController | None = None
         steam=steam or SteamCmd(),
         players=players,
         roster=roster,
+        avatars=avatars or SteamAvatars(api_key=settings.steam_api_key),
         instances=InstanceService(settings, store, docker, players, roster),
         mods=ModService(settings, store, get_adapter(DEFAULT_GAME)),
     )
@@ -63,9 +66,11 @@ def create_app(settings: Settings | None = None, *,
                docker: DockerController | None = None,
                steam: SteamCmd | None = None,
                players: PlayerProbe | None = None,
-               roster: RosterWatcher | None = None) -> FastAPI:
+               roster: RosterWatcher | None = None,
+               avatars: SteamAvatars | None = None) -> FastAPI:
     services = build_services(settings or load_settings(), docker=docker,
-                              steam=steam, players=players, roster=roster)
+                              steam=steam, players=players, roster=roster,
+                              avatars=avatars)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):

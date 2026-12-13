@@ -65,6 +65,7 @@ class Driver:
     last_valid: bool | None = None  # False: the last lap was invalid (a cut)
     best_ms: int | None = None      # fastest lap not known to be invalid
     profile_url: str | None = None  # where the name links to, if anywhere
+    steam_id: str | None = None     # a SteamID64, for the avatar beside the name
     car: str | None = None          # display name of the car they are in
 
 

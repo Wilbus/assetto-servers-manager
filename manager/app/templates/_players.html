@@ -46,11 +46,16 @@
         <tbody>
           {% for d in view.drivers %}
             <tr data-testid="player" data-player="{{ d.player_id }}">
-              <td>
+              <td><span class="driver">
+                {% if d.steam_id %}
+                  {# Lazy: a full freeroam server lists hundreds. #}
+                  <img class="avatar" src="/steam/avatars/{{ d.steam_id }}" alt=""
+                       width="24" height="24" loading="lazy" data-testid="avatar">
+                {% endif %}
                 {% if d.profile_url %}
                   <a href="{{ d.profile_url }}" target="_blank" rel="noopener noreferrer">{{ d.name }}</a>
-                {% else %}{{ d.name }}{% endif %}
-              </td>
+                {% else %}<span>{{ d.name }}</span>{% endif %}
+              </span></td>
               <td data-testid="car"
                   {% if not d.car %}class="muted" title="Not reported by the server (yet)"{% endif %}>
                 {{ d.car or "—" }}</td>

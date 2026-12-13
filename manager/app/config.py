@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import os
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 
@@ -49,6 +49,11 @@ class Settings:
     # count). Servers use host networking, so from inside the manager's container
     # that is the Docker host, which compose maps to host.docker.internal.
     game_host: str = "host.docker.internal"
+
+    # A Steam Web API key, for drivers' avatars in the Players list. Empty means
+    # Steam's keyless profile page, which Steam rate-limits per IP. Kept out of
+    # repr() so a printed Settings never shows it.
+    steam_api_key: str = field(default="", repr=False)
 
     @property
     def instances_dir(self) -> Path:
@@ -112,4 +117,5 @@ def load_settings() -> Settings:
         container_prefix=os.environ.get("CONTAINER_PREFIX", "acevo"),
         server_uid=int(os.environ.get("SERVER_UID", "1010")),
         game_host=os.environ.get("GAME_HOST", "host.docker.internal"),
+        steam_api_key=os.environ.get("STEAM_API_KEY", "").strip(),
     )

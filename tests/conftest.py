@@ -1,5 +1,6 @@
 """Fixtures: a fresh app per test around a temporary data dir, the fixture game
-install, an in-memory Docker and a stub game server for player counts."""
+install, an in-memory Docker, a stub game server for player counts and a stand-in
+for Steam's website."""
 
 from __future__ import annotations
 
@@ -7,9 +8,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import create_app
+from app.services.avatars import SteamAvatars
 from app.services.players import PlayerProbe
 from app.steam import SteamCmd
-from fakes import FakeDocker, StubGameServer
+from fakes import FakeDocker, FakeSteamWeb, StubGameServer
 from helpers import login, make_settings
 
 
@@ -45,8 +47,21 @@ def game_server():
 
 
 @pytest.fixture
-def app(settings, docker, steam, players):
-    return create_app(settings, docker=docker, steam=steam, players=players)
+def steam_web() -> FakeSteamWeb:
+    """Steam profiles and avatars: `steam_web.add_player(steam_id)` gives one an
+    avatar. Anyone else's lookup fails as if offline."""
+    return FakeSteamWeb()
+
+
+@pytest.fixture
+def avatars(steam_web) -> SteamAvatars:
+    return SteamAvatars(steam_web)
+
+
+@pytest.fixture
+def app(settings, docker, steam, players, avatars):
+    return create_app(settings, docker=docker, steam=steam, players=players,
+                      avatars=avatars)
 
 
 @pytest.fixture

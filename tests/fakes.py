@@ -1,19 +1,25 @@
-"""Stand-ins for the things tests must not touch: the Docker daemon and real
-game servers."""
+"""Stand-ins for the things tests must not touch: the Docker daemon, real game
+servers and Steam's website."""
 
 from __future__ import annotations
 
+import email.message
 import json
+import struct
 import threading
+import urllib.error
+import zlib
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
 
 from docker.errors import ImageNotFound, NotFound
 
 from app.docker_ctl import MISSING, DockerController, DockerError, Status
 from app.instances import Instance
+from app.services.avatars import PLAYER_SUMMARIES
 
 
 @dataclass
@@ -227,3 +233,104 @@ class StubGameServer:
     def close(self) -> None:
         self._server.shutdown()
         self._server.server_close()
+
+
+def png(size: int = 4, rgb: tuple[int, int, int] = (200, 60, 60)) -> bytes:
+    """A real, solid-colour PNG, so a browser can decode it."""
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return (struct.pack(">I", len(data)) + kind + data
+                + struct.pack(">I", zlib.crc32(kind + data)))
+    rows = b"".join(b"\x00" + bytes(rgb) * size for _ in range(size))
+    return (b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+def profile_xml(steam_id: str, avatar_url: str) -> bytes:
+    """Steam's public profile document, in the shape it really has (trimmed)."""
+    icon = avatar_url.replace("_medium", "")
+    return f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?><profile>
+\t<steamID64>{steam_id}</steamID64>
+\t<steamID><![CDATA[Somebody]]></steamID>
+\t<privacyState>friendsonly</privacyState>
+\t<avatarIcon><![CDATA[{icon}]]></avatarIcon>
+\t<avatarMedium><![CDATA[{avatar_url}]]></avatarMedium>
+\t<avatarFull><![CDATA[{avatar_url.replace("_medium", "_full")}]]></avatarFull>
+</profile>""".encode()
+
+
+NO_PROFILE = (b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><response>'
+              b"<error><![CDATA[The specified profile could not be found.]]></error>"
+              b"</response>")
+
+
+# The only key the fake Web API accepts.
+API_KEY = "test-api-key-0123456789abcdef"
+
+
+class FakeSteamWeb:
+    """steamcommunity.com, the Web API's GetPlayerSummaries and Steam's avatar CDN,
+    as the avatar service's fetch.
+
+    Answers only what it has been given and refuses the rest as an offline manager
+    would, so nothing reaches the real Steam. Records every request. The Web API
+    accepts only API_KEY, and answers a 403 to any other, as Steam does; a test can
+    script one exact answer through `pages`.
+    """
+
+    def __init__(self) -> None:
+        self.pages: dict[str, tuple[bytes, str]] = {}
+        self.avatars: dict[str, str] = {}   # steam_id -> avatar URL, for the Web API
+        self.requests: list[str] = []
+        # Refuse every profile and Web API request with this status, as Steam does
+        # when it rate-limits (429). The CDN still answers.
+        self.fail_with: int | None = None
+        self.retry_after: str | None = None
+        self.refused: dict[str, int] = {}  # url -> the HTTP error it gets
+
+    def add_player(self, steam_id: str, image: bytes | None = None,
+                   content_type: str = "image/png") -> str:
+        """Give a player a profile and an avatar; returns the avatar's URL."""
+        url = f"https://avatars.fastly.steamstatic.com/{steam_id:0>40}_medium.jpg"
+        self.pages[f"https://steamcommunity.com/profiles/{steam_id}?xml=1"] = (
+            profile_xml(steam_id, url), "text/xml")
+        self.pages[url] = (png() if image is None else image, content_type)
+        self.avatars[steam_id] = url
+        return url
+
+    def __call__(self, url: str) -> tuple[bytes, str]:
+        self.requests.append(url)
+        parts = urlsplit(url)
+        if self.fail_with and parts.hostname in ("steamcommunity.com",
+                                                 "api.steampowered.com"):
+            raise self._error(url, self.fail_with)
+        if url in self.refused:
+            raise self._error(url, self.refused[url])
+        if url.startswith(PLAYER_SUMMARIES + "?") and url not in self.pages:
+            return self._player_summaries(url, parse_qs(parts.query))
+        try:
+            return self.pages[url]
+        except KeyError:
+            raise OSError(f"no network in tests: {url}") from None
+
+    def _player_summaries(self, url: str, query: dict[str, list[str]]):
+        if query.get("key") != [API_KEY]:
+            raise self._error(url, 403)
+        players = []
+        for steam_id in query.get("steamids", [""])[0].split(","):
+            if steam_id in self.avatars:  # Steam leaves unknown IDs out
+                medium = self.avatars[steam_id]
+                players.append({
+                    "steamid": steam_id, "personaname": "Somebody",
+                    "communityvisibilitystate": 3, "profilestate": 1,
+                    "avatar": medium.replace("_medium", ""), "avatarmedium": medium,
+                    "avatarfull": medium.replace("_medium", "_full"),
+                })
+        return (json.dumps({"response": {"players": players}}).encode(),
+                "application/json")
+
+    def _error(self, url: str, code: int) -> urllib.error.HTTPError:
+        headers = email.message.Message()
+        if self.retry_after is not None:
+            headers["Retry-After"] = self.retry_after
+        return urllib.error.HTTPError(url, code, "refused", headers, None)

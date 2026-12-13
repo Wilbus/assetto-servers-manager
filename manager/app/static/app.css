@@ -635,7 +635,7 @@ dialog.confirm .actions { justify-content: flex-end; }
 
 /* -- players --------------------------------------------------------------- */
 
-dialog.players-dialog { width: min(640px, calc(100vw - 2rem)); padding: 0; }
+dialog.players-dialog { width: min(680px, calc(100vw - 2rem)); padding: 0; }
 dialog.players-dialog .players-list { padding: 1.1rem 1.25rem 1.2rem; }
 .players-head {
   display: flex;
@@ -651,6 +651,16 @@ dialog .players-close { display: block; margin: -0.3rem -0.4rem 0 0; }
 .players-list > p { margin: 0.25rem 0; }
 .players-list > .alert { margin: 0.75rem 0 0; }
 .players-table .num { text-align: right; white-space: nowrap; }
+/* Block-level flex: inline, it sits on the text baseline and makes the row taller. */
+.players-table .driver { display: flex; align-items: center; gap: 0.55rem; }
+.players-table .avatar {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  object-fit: cover;
+  margin-block: -2px;  /* keep the row as tall as one line of text */
+}
 .players-table td.fastest { color: var(--accent); font-weight: 650; }
 .players-table .lap-invalid { color: var(--danger); text-decoration-thickness: 1.5px; }
 
