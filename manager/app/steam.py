@@ -45,7 +45,7 @@ PASSWORD_PROMPT = re.compile(r"password:\s*$", re.I)
 # blocking append().
 _EVENT_BUFFER = 1000
 
-__all__ = ["STREAM_END", "Job", "SteamCmd", "SteamError", "is_installed"]
+__all__ = ["STREAM_END", "Job", "SteamCmd", "SteamError"]
 
 
 class SteamError(Exception):
@@ -373,7 +373,3 @@ def _check_library(library: Path) -> None:
         raise SteamError(
             f"Steam library {library} is not writable by the manager. "
             "It must be mounted read-write.")
-
-
-def is_installed(game_dir: Path, executable: str) -> bool:
-    return (Path(game_dir) / executable).is_file()

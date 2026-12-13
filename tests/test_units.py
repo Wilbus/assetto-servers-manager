@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from app.config import load_settings
 from app.docker_ctl import MISSING, DockerController, Status, _status_from_summary
 from app.services.instances import InstanceRow
-from app.services.players import PlayerProbe
 from app.util.dotpath import get_path, set_path
 from app.util.text import strip_ansi, visible_line
 from fakes import StubDockerClient
@@ -86,19 +87,32 @@ def test_statuses_are_keyed_by_container_name(settings) -> None:
 
 
 def test_server_image_setting_is_used(settings, services, new_instance) -> None:
-    """SERVER_IMAGE used to be read and then ignored for the adapter's own."""
+    """SERVER_IMAGE used to be read and then ignored."""
     from dataclasses import replace
 
     instance = new_instance()
-    cfg = services.store.load_config(instance)
-    for image, expected in (("", "acevo-server:latest"),
-                            ("registry.local/acevo:test", "registry.local/acevo:test")):
-        client = StubDockerClient()
-        controller = DockerController(replace(settings, server_image=image),
-                                      services.store)
-        controller._client = client
-        controller.create(instance, cfg)
-        assert client.created["image"] == expected
+    client = StubDockerClient()
+    controller = DockerController(
+        replace(settings, server_image="registry.local/acevo:test"), services.store)
+    controller._client = client
+    controller.create(instance)
+    assert client.created["image"] == "registry.local/acevo:test"
+
+
+def test_old_instance_keys_are_dropped_on_save(services, new_instance) -> None:
+    """instance.json written when the manager hosted other games and bridge
+    networking: those keys go, anything else unknown is kept."""
+    instance = new_instance()
+    path = services.store.dir_for(instance.id) / "instance.json"
+    meta = json.loads(path.read_text())
+    assert not {"game", "network_mode"} & set(meta)
+    path.write_text(json.dumps({**meta, "game": "acevo", "network_mode": "bridge",
+                                "note": "mine"}))
+
+    services.store.save_meta(services.store.get(instance.id))
+
+    saved = json.loads(path.read_text())
+    assert saved == {**meta, "note": "mine"}
 
 
 # -- players -------------------------------------------------------------------- #
@@ -119,21 +133,6 @@ def test_players_label() -> None:
     assert _row(None).players_label == "—"
 
 
-def test_probe_skips_games_that_cannot_be_asked() -> None:
-    class Silent:
-        pass
-
-    class Instance:
-        id = "x"
-        adapter = Silent()
-
-    probe = PlayerProbe("127.0.0.1")
-    try:
-        assert probe.counts([(Instance(), {})]) == {"x": None}
-    finally:
-        probe.close()
-
-
 def test_probe_reads_the_stub_server(game_server, new_instance, services,
                                      players) -> None:
     instance = new_instance(http_port=game_server.port)
@@ -152,7 +151,7 @@ def test_settings_from_the_environment(monkeypatch) -> None:
     monkeypatch.delenv("SERVER_IMAGE", raising=False)
     settings = load_settings()
     assert settings.game_host == "host.docker.internal"
-    assert settings.server_image == ""  # unset means "the adapter's own"
+    assert settings.server_image == "acevo-server:latest"
 
     monkeypatch.setenv("GAME_HOST", "172.17.0.1")
     monkeypatch.setenv("SERVER_IMAGE", "mine:1")

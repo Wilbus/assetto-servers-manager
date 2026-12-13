@@ -12,12 +12,9 @@ from app.docker_ctl import MODS_BIND, DockerController, _parse_docker_time, log_
 from app.instances import Instance
 from fakes import StubDockerClient
 
-CFG = {"Server": {"TcpPort": 9700, "UdpPort": 9700, "HttpPort": 9800}}
 
-
-def instance(log_max_mb: int = 250, network_mode: str = "host") -> Instance:
-    return Instance(id="x", name="x", game="acevo", created="",
-                    network_mode=network_mode, log_max_mb=log_max_mb)
+def instance(log_max_mb: int = 250) -> Instance:
+    return Instance(id="x", name="x", created="", log_max_mb=log_max_mb)
 
 
 def json_file(max_size: str, max_file: str = "5", **extra: str) -> dict:
@@ -30,10 +27,6 @@ def container(logging: dict | None = None, *, network_mode: str = "host",
     """A container as inspect describes it. By default it matches instance()."""
     host_config = {"NetworkMode": network_mode, "PortBindings": {},
                    "LogConfig": json_file("50m") if logging is None else logging}
-    if network_mode != "host":
-        host_config["PortBindings"] = {
-            spec.key: [{"HostPort": str(spec.port)}]
-            for spec in instance(network_mode=network_mode).adapter.ports(CFG)}
     return SimpleNamespace(attrs={
         "HostConfig": host_config, "Image": image,
         "Mounts": [{"Destination": MODS_BIND}] if mods else []})
@@ -44,7 +37,7 @@ def recreate_reason(settings, box, inst: Instance,
     ctl = DockerController(settings, store=None)
     ctl._client = StubDockerClient(image_id=image_id)
     ctl.find = lambda _instance: box
-    return ctl.needs_recreate(inst, CFG)
+    return ctl.needs_recreate(inst)
 
 
 @pytest.mark.parametrize("mb, size", [(250, "50m"), (12, "3m"), (10, "2m"),
@@ -53,10 +46,8 @@ def test_log_cap_is_split_across_five_files(mb: int, size: str) -> None:
     assert log_config(instance(mb)) == {"max-size": size, "max-file": "5"}
 
 
-@pytest.mark.parametrize("network_mode", ["host", "bridge"])
-def test_a_matching_container_is_only_restarted(settings, network_mode) -> None:
-    box = container(network_mode=network_mode)
-    assert recreate_reason(settings, box, instance(network_mode=network_mode)) is None
+def test_a_matching_container_is_only_restarted(settings) -> None:
+    assert recreate_reason(settings, container(), instance()) is None
 
 
 def test_log_options_the_daemon_adds_are_no_reason_to_recreate(settings) -> None:
@@ -65,7 +56,6 @@ def test_log_options_the_daemon_adds_are_no_reason_to_recreate(settings) -> None
     assert recreate_reason(settings, box, instance()) is None
 
 
-@pytest.mark.parametrize("network_mode", ["host", "bridge"])
 @pytest.mark.parametrize("logging", [
     {"Type": "json-file", "Config": {}},     # every container made before the cap
     json_file("20m"),                        # the limit was changed
@@ -73,9 +63,8 @@ def test_log_options_the_daemon_adds_are_no_reason_to_recreate(settings) -> None
     {"Type": "local", "Config": {"max-size": "50m", "max-file": "5"}},
     {},
 ])
-def test_a_different_log_cap_means_recreate(settings, network_mode, logging) -> None:
-    box = container(logging, network_mode=network_mode)
-    assert recreate_reason(settings, box, instance(network_mode=network_mode)) == \
+def test_a_different_log_cap_means_recreate(settings, logging) -> None:
+    assert recreate_reason(settings, container(logging), instance()) == \
         "its log size limit changed"
 
 
@@ -95,27 +84,28 @@ def test_each_reason_is_named(settings) -> None:
     assert recreate_reason(settings, container(mods=False), instance()) == \
         "it has no mods folder mounted"
     assert recreate_reason(settings, container(network_mode="bridge"), instance()) == \
-        "its network mode changed"
-    box = container(network_mode="bridge")
-    box.attrs["HostConfig"]["PortBindings"] = {"9999/tcp": [{"HostPort": "9999"}]}
-    assert recreate_reason(settings, box, instance(network_mode="bridge")) == \
-        "its ports changed"
+        "it does not use host networking"
 
 
 def test_no_container_needs_no_recreate(settings) -> None:
     assert recreate_reason(settings, None, instance()) is None
 
 
-def test_containers_are_created_with_the_instance_log_cap(services, new_instance) -> None:
+def test_containers_are_created_on_the_host_network_with_the_log_cap(services, new_instance) -> None:
     inst = new_instance()
     inst.log_max_mb = 12
     client = StubDockerClient()
     controller = DockerController(services.settings, services.store)
     controller._client = client
-    controller.create(inst, services.store.load_config(inst))
+    controller.create(inst)
     logging = client.created["log_config"]
     assert logging["Type"] == "json-file"
     assert logging["Config"] == {"max-size": "3m", "max-file": "5"}
+    # The server binds its own ports: nothing is published.
+    assert client.created["network_mode"] == "host"
+    assert "ports" not in client.created
+    assert client.created["environment"] == {
+        "GAME_DIR": services.store.host_game_dir(inst)}
 
 
 @pytest.mark.parametrize("value, expected", [

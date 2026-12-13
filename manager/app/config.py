@@ -13,6 +13,9 @@ import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
 
+# What build.sh tags the per-server image as.
+DEFAULT_SERVER_IMAGE = "acevo-server:latest"
+
 
 def _env(name: str, default: str | None = None) -> str:
     value = os.environ.get(name, default)
@@ -38,8 +41,7 @@ class Settings:
     steam_user: str
     steam_pass: str
 
-    # Overrides the game adapter's own image when set; empty means "the adapter's".
-    server_image: str
+    server_image: str          # what each server container runs
     container_prefix: str
     # uid the game runs as inside its container; instance dirs are chowned to it so
     # the server can write results. 1010 is docker-wine's wineuser.
@@ -113,7 +115,7 @@ def load_settings() -> Settings:
         session_max_age=int(os.environ.get("SESSION_MAX_AGE", "86400")),
         steam_user=os.environ.get("STEAM_USER", ""),
         steam_pass=os.environ.get("STEAM_PASS", ""),
-        server_image=os.environ.get("SERVER_IMAGE", ""),
+        server_image=os.environ.get("SERVER_IMAGE") or DEFAULT_SERVER_IMAGE,
         container_prefix=os.environ.get("CONTAINER_PREFIX", "acevo"),
         server_uid=int(os.environ.get("SERVER_UID", "1010")),
         game_host=os.environ.get("GAME_HOST", "host.docker.internal"),

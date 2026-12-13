@@ -1,5 +1,5 @@
-"""Installing games with steamcmd, followed live over SSE; and players' Steam
-avatars, for the Players list."""
+"""Installing the dedicated server with steamcmd, followed live over SSE; and
+players' Steam avatars, for the Players list."""
 
 from __future__ import annotations
 
@@ -9,9 +9,9 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, Response, StreamingResponse
 
 from ..auth import requires_auth
-from ..games import DEFAULT_GAME, all_adapters, get_adapter, resolve_game_dir
+from ..games import acevo
 from ..services.avatars import is_steam_id
-from ..steam import Job, SteamError, is_installed
+from ..steam import Job, SteamError
 from ..streams import SSE_HEADERS, drain, sse
 from ..web import STATIC_DIR, Svc, Toast, is_htmx, notify, redirect, render, trigger
 
@@ -39,41 +39,34 @@ def status_frame(job: Job | None) -> str:
 
 @router.get("/steam", response_class=HTMLResponse)
 def steam_page(request: Request, services: Svc):
-    libraries = []
-    for adapter in all_adapters().values():
-        game_dir = resolve_game_dir(services.settings.library_dir, adapter)
-        libraries.append({
-            "adapter": adapter,
-            "game_dir": game_dir,
-            "installed": is_installed(game_dir, adapter.executable),
-        })
-    return render(request, "steam.html", libraries=libraries,
+    game_dir = acevo.game_dir_in(services.settings.library_dir)
+    return render(request, "steam.html", game_dir=game_dir,
+                  installed=acevo.is_installed(game_dir),
+                  display_name=acevo.DISPLAY_NAME, app_id=acevo.APP_ID,
                   library=services.settings.host_library_dir,
                   have_credentials=bool(services.settings.steam_user))
 
 
 @router.post("/steam/install")
-def steam_install(request: Request, services: Svc, game: str = Form(DEFAULT_GAME),
-                  verify_files: str = Form("")):
+def steam_install(request: Request, services: Svc, verify_files: str = Form("")):
     settings = services.settings
     try:
-        adapter = get_adapter(game)
         services.steam.install_app(
             library=settings.library_dir,
-            app_id=adapter.app_id,
-            target=resolve_game_dir(settings.library_dir, adapter),
+            app_id=acevo.APP_ID,
+            target=acevo.game_dir_in(settings.library_dir),
             username=settings.steam_user,
             password=settings.steam_pass,
             validate=bool(verify_files),
-            title=f"Installing {adapter.display_name}",
+            title=f"Installing {acevo.DISPLAY_NAME}",
         )
-    except (KeyError, SteamError) as exc:
-        toast = Toast(str(exc).strip("'\""), "error")
+    except SteamError as exc:
+        toast = Toast(str(exc), "error")
         if not is_htmx(request):
             return redirect(request, "/steam", toast)
         return notify(request, PlainTextResponse("", status_code=400), toast)
 
-    toast = Toast(f"Started installing {adapter.display_name}.")
+    toast = Toast(f"Started installing {acevo.DISPLAY_NAME}.")
     if not is_htmx(request):
         return redirect(request, "/steam", toast)
     # The page reconnects its job stream on this event instead of reloading.

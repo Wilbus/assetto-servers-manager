@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from app.games import get_adapter, resolve_game_dir
+from app.games import acevo
 from app.main import create_app
 from fakes import FakeDocker
 from helpers import login, make_settings
@@ -26,9 +26,7 @@ def _real_library() -> Path | None:
     value = os.environ.get("STEAM_LIBRARY_DIR")
     if not value:
         return None
-    adapter = get_adapter("acevo")
-    game = resolve_game_dir(value, adapter)
-    return Path(value) if (game / adapter.executable).is_file() else None
+    return Path(value) if acevo.is_installed(acevo.game_dir_in(value)) else None
 
 
 @pytest.fixture
@@ -46,7 +44,7 @@ def real_client(tmp_path):
 
 def test_real_catalog_renders_and_freeroam_resolves(real_client) -> None:
     client, services = real_client
-    r = client.post("/instances/new", data={"name": "Real", "game": "acevo"})
+    r = client.post("/instances/new", data={"name": "Real"})
     instance_id = r.headers["location"].split("/")[2]
     page = client.get(f"/instances/{instance_id}/edit").text
     assert "Abarth 695 Biposto" in page and "Circuit Of The Americas" in page

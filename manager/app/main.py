@@ -4,8 +4,7 @@
 
 Nothing is built at import time, so tests can create an app around a temporary
 data directory and fake Docker / steamcmd / player probes without touching the
-environment. The routes stay game-agnostic: anything that knows what a track or a
-car is lives behind the adapter returned by `instance.adapter`.
+environment. Anything that knows what a track or a car is lives in `games/`.
 """
 
 from __future__ import annotations
@@ -19,7 +18,6 @@ from fastapi.staticfiles import StaticFiles
 from .auth import Auth
 from .config import Settings, load_settings
 from .docker_ctl import DockerController, DockerError
-from .games import DEFAULT_GAME, get_adapter
 from .instances import InstanceError, InstanceNotFound, InstanceStore
 from .mods import ModError
 from .routes import ROUTERS
@@ -58,7 +56,7 @@ def build_services(settings: Settings, *, docker: DockerController | None = None
         roster=roster,
         avatars=avatars or SteamAvatars(api_key=settings.steam_api_key),
         instances=InstanceService(settings, store, docker, players, roster),
-        mods=ModService(settings, store, get_adapter(DEFAULT_GAME)),
+        mods=ModService(settings, store),
     )
 
 
@@ -82,7 +80,7 @@ def create_app(settings: Settings | None = None, *,
         finally:
             services.roster.close()
 
-    app = FastAPI(title="Game Server Manager", docs_url=None, redoc_url=None,
+    app = FastAPI(title="AC EVO Server Manager", docs_url=None, redoc_url=None,
                   openapi_url=None, lifespan=lifespan)
     app.state.services = services
     app.state.auth = services.auth  # read by the requires_auth dependency

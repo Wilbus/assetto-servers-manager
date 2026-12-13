@@ -49,7 +49,7 @@ every 5s [document.visibilityState === 'visible' && !document.querySelector('.ht
 </div>
 {%- endmacro %}
 
-{# One scalar config field, rendered from the adapter's Field description. #}
+{# One scalar config field, rendered from its acevo.Field description. #}
 {% macro field(field, value) -%}
 {% if value is none and field.default is not none %}{% set value = field.default %}{% endif %}
 {% if field.kind == "bool" %}

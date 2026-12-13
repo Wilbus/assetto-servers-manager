@@ -21,28 +21,25 @@
 {% endif %}
 
 <div class="card-grid" style="margin-bottom: 1rem">
-{% for entry in libraries %}
   <section class="card">
-    <h2>{{ entry.adapter.display_name }}</h2>
+    <h2>{{ display_name }}</h2>
     <dl class="facts">
-      <div><dt>App ID</dt><dd class="mono">{{ entry.adapter.app_id }}</dd></div>
+      <div><dt>App ID</dt><dd class="mono">{{ app_id }}</dd></div>
       <div><dt>Installed</dt><dd>
-        {% if entry.installed %}<span class="pill pill-running">yes</span>
+        {% if installed %}<span class="pill pill-running">yes</span>
         {% else %}<span class="pill">no</span>{% endif %}</dd></div>
-      <div class="wide"><dt>Path</dt><dd class="mono small">{{ entry.game_dir }}</dd></div>
+      <div class="wide"><dt>Path</dt><dd class="mono small">{{ game_dir }}</dd></div>
     </dl>
     <form method="post" action="/steam/install" hx-post="/steam/install" hx-swap="none"
           hx-disabled-elt="find button" class="actions" style="margin-top: 1rem">
-      <input type="hidden" name="game" value="{{ entry.adapter.key }}">
       <label class="inline"><input type="checkbox" name="verify_files" value="1" checked>
         Validate files</label>
       <button type="submit" class="btn btn-primary" data-install data-testid="install"
               {% if not have_credentials %}disabled data-locked{% endif %}>
-        {{ icon('download') }}{{ spinner() }}<span>{{ "Update" if entry.installed else "Install" }}</span>
+        {{ icon('download') }}{{ spinner() }}<span>{{ "Update" if installed else "Install" }}</span>
       </button>
     </form>
   </section>
-{% endfor %}
 </div>
 
 <section class="card" id="steam-job" data-stream="/steam/job/stream" data-testid="steam-job">

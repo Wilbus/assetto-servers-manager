@@ -1,8 +1,7 @@
 """The central mod store: one directory per mod package under `data/mods`.
 
 This module deliberately knows nothing about cars. A package is a named directory
-of files; what those files *declare* is the adapter's business (`adapter.mod_cars`).
-That split is what keeps the store reusable if a second game ever needs one.
+of files; what those files *declare* is `games.acevo.mod_cars`'s business.
 
 The store is not what any server reads. Each instance materialises its own flat
 subset of it -- see `InstanceStore.sync_mods`. Two reasons the runtime layout is

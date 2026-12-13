@@ -71,8 +71,6 @@ import re
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 
-from .base import Driver
-
 # The messages channel's levels that log the payload naming a driver's car.
 CAR_LOG_LEVELS = ("debug", "trace")
 
@@ -94,6 +92,22 @@ _LAP_VERDICT = {2: True, 1: False}
 
 
 CarKey = tuple[int, int] | str
+
+
+@dataclass(frozen=True)
+class Driver:
+    """One connected player, as the Players list shows them. Lap fields are None
+    when the game mode has no laps or none has been completed yet, and `car` is
+    None until the log names it."""
+
+    steam_id: str               # a SteamID64
+    name: str
+    joined: datetime | None     # when they connected, timezone-aware
+    laps: int = 0
+    last_ms: int | None = None
+    last_valid: bool | None = None  # False: the last lap was invalid (a cut)
+    best_ms: int | None = None      # fastest lap not known to be invalid
+    car: str | None = None          # display name of the car they are in
 
 
 def _car_key(car_id: str) -> CarKey:
@@ -257,9 +271,8 @@ class AcEvoRoster:
             # A respawn: same connection, new car. They did not just join.
             self._drivers[steam_id] = replace(current, name=name)
         else:
-            self._drivers[steam_id] = Driver(
-                player_id=steam_id, name=name, joined=joined, steam_id=steam_id,
-                profile_url=f"https://steamcommunity.com/profiles/{steam_id}")
+            self._drivers[steam_id] = Driver(steam_id=steam_id, name=name,
+                                             joined=joined)
 
     def reports_cars(self) -> bool | None:
         """Whether this run logs its drivers' cars: from the flags it was started

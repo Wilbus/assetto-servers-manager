@@ -167,23 +167,17 @@ def test_guard_on_finished_job_is_400(client, steam) -> None:
 
 
 def test_install_without_credentials_is_refused_with_a_toast(client) -> None:
-    r = client.post("/steam/install", data={"game": "acevo"}, headers=HX)
+    r = client.post("/steam/install", headers=HX)
     assert r.status_code == 400
     toast = json.loads(r.headers["HX-Trigger"])["toast"]["items"][0]
     assert toast["kind"] == "error" and "STEAM_USER" in toast["message"]
 
 
 def test_install_without_credentials_redirects_without_htmx(client) -> None:
-    r = client.post("/steam/install", data={"game": "acevo"})
+    r = client.post("/steam/install")
     assert r.status_code == 303 and r.headers["location"] == "/steam"
     page = client.get("/steam")
     assert "STEAM_USER" in page.text  # the flashed toast is on the next page
-
-
-def test_install_unknown_game_is_an_error_not_a_crash(client) -> None:
-    r = client.post("/steam/install", data={"game": "nope"}, headers=HX)
-    assert r.status_code == 400
-    assert "unknown game" in json.loads(r.headers["HX-Trigger"])["toast"]["items"][0]["message"]
 
 
 def test_cancel_flags_the_job(client, steam) -> None:

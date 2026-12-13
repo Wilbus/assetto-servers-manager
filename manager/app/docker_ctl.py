@@ -1,7 +1,7 @@
 """Docker lifecycle for server containers.
 
 Runtime state is never cached: `status()` asks the daemon every time, and containers
-are found by label rather than by a remembered id. That is what makes a manager
+are found by name rather than by a remembered id. That is what makes a manager
 restart a non-event -- servers keep running, and the UI picks them straight back up.
 """
 
@@ -21,13 +21,12 @@ from docker.errors import APIError, ImageNotFound, NotFound
 from docker.types import LogConfig
 
 from .config import Settings
-from .games import GameAdapter
+from .games import acevo
 from .instances import Instance, InstanceStore
 from .util.text import visible_line
 
 LABEL_MANAGED = "acevo.managed"
 LABEL_INSTANCE = "acevo.instance"
-LABEL_GAME = "acevo.game"
 
 # Where an instance's materialised mods appear inside its container. The
 # entrypoint links this into the wine prefix; both sides must agree on it.
@@ -169,23 +168,20 @@ class DockerController:
 
     # -- lifecycle -----------------------------------------------------------
 
-    def create(self, instance: Instance, cfg: dict, recreate: bool = False):
-        adapter: GameAdapter = instance.adapter
-
+    def create(self, instance: Instance, recreate: bool = False):
         existing = self.find(instance)
         if existing is not None:
-            # Ports and mounts are both fixed when the container is created, so a
-            # container that no longer matches the config is never what the caller
-            # wants: starting it would publish the old ports and, worse, report a
-            # conflict on a port the user has already changed away from.
-            if not recreate and not self._stale(existing, instance, cfg):
+            # Mounts, the log cap and the image are fixed when the container is
+            # created, so one that no longer matches is never what the caller
+            # wants.
+            if not recreate and not self._stale(existing, instance):
                 return existing
             if existing.status == "running":
                 existing.stop(timeout=30)
             existing.remove(force=True)
 
         host_game_dir = self.store.host_game_dir(instance)
-        image = self._image_name(instance)
+        image = self.settings.server_image
 
         # Host networking, not published ports. Going through Docker's NAT
         # (docker-proxy) breaks the AC EVO backend's UDP reachability probe: the
@@ -193,20 +189,14 @@ class DockerController:
         # shutdown command that aborts the process with a crash dump. Verified
         # both ways -- identical RANKED config fails under -p and succeeds under
         # --network host. Ports are still 1:1 because the game binds them directly.
-        netmode = {}
-        if instance.network_mode == "host":
-            netmode["network_mode"] = "host"
-        else:
-            netmode["ports"] = {f"{s.port}/{s.protocol}": s.port
-                                for s in adapter.ports(cfg)}
-
         try:
             return self.client.containers.create(
                 image=image,
                 name=self.container_name(instance),
                 detach=True,
-                environment=adapter.container_env(cfg, host_game_dir),
-                **netmode,
+                # The image already defaults the executable and the config path.
+                environment={"GAME_DIR": host_game_dir},
+                network_mode="host",
                 volumes={
                     self.store.host_library(instance): {
                         "bind": self.store.host_library(instance), "mode": "ro"},
@@ -223,7 +213,6 @@ class DockerController:
                 labels={
                     LABEL_MANAGED: "1",
                     LABEL_INSTANCE: instance.id,
-                    LABEL_GAME: instance.game,
                 },
                 restart_policy={"Name": "unless-stopped"} if instance.autostart
                 else {"Name": "no"},
@@ -241,10 +230,10 @@ class DockerController:
         except APIError as exc:
             raise DockerError(_explain(exc)) from exc
 
-    def start(self, instance: Instance, cfg: dict) -> None:
-        # create() rebuilds the container if it has drifted from the config, so this
-        # always starts something that matches what is saved.
-        container = self.create(instance, cfg)
+    def start(self, instance: Instance) -> None:
+        # create() rebuilds a container that has drifted, so this always starts
+        # one that matches what is saved.
+        container = self.create(instance)
         try:
             container.start()
         except APIError as exc:
@@ -259,17 +248,17 @@ class DockerController:
         except APIError as exc:
             raise DockerError(_explain(exc)) from exc
 
-    def restart(self, instance: Instance, cfg: dict) -> None:
+    def restart(self, instance: Instance) -> None:
         """Apply a config edit. The entrypoint regenerates launch arguments on every
         start, and mods are read from a bind mount, so a plain restart is enough --
         unless something baked in at create time changed (see _stale)."""
         container = self.find(instance)
         if container is None:
-            self.start(instance, cfg)
+            self.start(instance)
             return
-        if self._stale(container, instance, cfg):
-            self.create(instance, cfg, recreate=True)
-            self.start(instance, cfg)
+        if self._stale(container, instance):
+            self.create(instance, recreate=True)
+            self.start(instance)
             return
         try:
             container.restart(timeout=30)
@@ -285,12 +274,12 @@ class DockerController:
         except APIError as exc:
             raise DockerError(_explain(exc)) from exc
 
-    def needs_recreate(self, instance: Instance, cfg: dict) -> str | None:
+    def needs_recreate(self, instance: Instance) -> str | None:
         """Why the container must be recreated rather than restarted, or None."""
         container = self.find(instance)
-        return None if container is None else self._stale(container, instance, cfg)
+        return None if container is None else self._stale(container, instance)
 
-    def _stale(self, container, instance: Instance, cfg: dict) -> str | None:
+    def _stale(self, container, instance: Instance) -> str | None:
         """Why the container must be rebuilt rather than merely restarted, as a
         clause for "recreated because ...", or None when a restart will do.
         Everything checked here is fixed when a container is created."""
@@ -314,31 +303,21 @@ class DockerController:
 
         # A rebuilt server image brings a new entrypoint and launch-argument
         # builder (new log channels, say), which a restart would not pick up.
-        image = self._image_id(instance)
+        image = self._image_id()
         if image is not None and container.attrs.get("Image") not in (None, image):
             return "the server image was rebuilt"
 
-        wants_host_net = instance.network_mode == "host"
-        if (host_config.get("NetworkMode") == "host") != wants_host_net:
-            return "its network mode changed"
-        if wants_host_net:
-            # Nothing is published in host mode, so a port edit only needs a
-            # restart: the entrypoint regenerates the args and the game rebinds.
-            return None
-
-        published = set((host_config.get("PortBindings") or {}).keys())
-        if published != {spec.key for spec in instance.adapter.ports(cfg)}:
-            return "its ports changed"
+        # Nothing is published in host mode, so a port edit only needs a restart:
+        # the entrypoint regenerates the args and the game rebinds.
+        if host_config.get("NetworkMode") != "host":
+            return "it does not use host networking"
         return None
 
-    def _image_name(self, instance: Instance) -> str:
-        return self.settings.server_image or instance.adapter.image
-
-    def _image_id(self, instance: Instance) -> str | None:
-        """The id of the image a new container for this instance would get, or
-        None when it cannot be told (then the image is not a reason to recreate)."""
+    def _image_id(self) -> str | None:
+        """The id of the image a new container would get, or None when it cannot
+        be told (then the image is not a reason to recreate)."""
         try:
-            return self.client.images.get(self._image_name(instance)).id
+            return self.client.images.get(self.settings.server_image).id
         except (ImageNotFound, APIError, DockerError):
             return None
 
@@ -351,7 +330,7 @@ class DockerController:
         the daemon, not only managed ones, which is what catches the likes of
         Jenkins on 8080.
         """
-        wanted = {spec.key: spec for spec in instance.adapter.ports(cfg)}
+        wanted = {spec.key: spec for spec in acevo.ports(cfg)}
         mine = self.container_name(instance)
         problems: list[str] = []
 

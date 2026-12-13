@@ -31,14 +31,14 @@ acevo-manager  (the only long-running service)
     └── ...                  one container per server
 ```
 
-Assetto Corsa EVO is the first game, behind a `GameAdapter` seam so adding another
-is a new module rather than a rewrite.
+The manager hosts Assetto Corsa EVO and nothing else: `manager/app/games/acevo.py`
+is called directly, with no adapter layer in between.
 
 Two rules explain most of the design:
 
 **Config lives on disk, runtime state lives in Docker.** Each instance is a
 directory under `data/instances/<id>/`. Nothing caches which servers are running —
-that is queried from the daemon by label (`acevo.instance=<id>`). Restarting or
+that is queried from the daemon by container name (`acevo-<id>`). Restarting or
 crashing the manager therefore does not disturb running servers, and the UI picks
 them straight back up.
 
@@ -46,8 +46,8 @@ them straight back up.
 its whole configuration as two deflate+base64 blobs on the command line. The
 container entrypoint rebuilds them from the mounted `server_launcher.json` every
 time it starts, so applying a config edit is a plain `docker restart`. Only what is
-fixed at create time (published ports, network mode, mounts, the log size limit, and
-the image itself) needs a new container: `docker_ctl._stale` returns the reason,
+fixed at create time (mounts, network mode, the log size limit, and the image itself)
+needs a new container: `docker_ctl._stale` returns the reason,
 `restart()` and `start()` recreate when it gives one, and the edit page shows that
 reason beforehand. Recreating clears the container's log.
 
@@ -74,21 +74,14 @@ than in a spawned container. The GUI shows a code box when the prompt appears.
 | `manager/app/services/roster.py` | Follows each running server's log to keep its Players list current. |
 | `manager/app/services/avatars.py` | Looks up and caches each driver's Steam avatar for the Players list. |
 | `manager/app/web.py` | Rendering, toasts, asset URLs. |
-| `manager/app/games/base.py` | The `GameAdapter` seam, plus the `Roster` and `Driver` types. |
-| `manager/app/games/acevo.py` | Everything AC-EVO-specific, including the player-count probe. |
+| `manager/app/games/acevo.py` | The server's config, edit form, validation, content, ports and player-count probe. |
 | `manager/app/games/acevo_log.py` | Rebuilds who is on an AC EVO server, and their laps, from its log. |
 | `manager/app/steam.py` | steamcmd provisioning, pty runner, Guard handling. |
 | `manager/app/mods.py` | The mod store: packages, uploads, hardened extraction. |
 | `manager/app/games/kspkg.py` | Reads car metadata out of a packfile. |
-| `manager/app/docker_ctl.py` | Container lifecycle and label-based discovery. |
+| `manager/app/docker_ctl.py` | Container lifecycle, found by name. |
 | `manager/app/templates/`, `static/` | The GUI: Jinja templates, one stylesheet, small scripts. |
 | `tests/` | Unit, route and browser tests; see [Tests](#tests). |
-
-### Adding a game
-
-Implement the `GameAdapter` protocol in `manager/app/games/`, `register()` it, and
-add an image if the game needs a different runtime. The routes, services and
-`docker_ctl.py` never import a concrete adapter.
 
 ## The GUI
 
@@ -336,15 +329,15 @@ answers -- every other path is a 404. The manager asks only servers that are
 running, all at once with a one-second timeout, and stores nothing: like container
 status, the number is whatever the server says right now.
 
-Servers use host networking, so from inside the manager's container that port is
+Servers use host networking (nothing is published: going through Docker's NAT fails
+the AC EVO backend's UDP probe), so from inside the manager's container that port is
 on the Docker host, which `docker-compose.yml` maps to `host.docker.internal`.
 `GAME_HOST` overrides it.
 
 ## Players list
 
 The HTTP port only counts players, so their names, cars and lap times come from the
-server's console log. `games/acevo_log.py` (`AcEvoRoster`) rebuilds the list from it,
-behind the game-agnostic `Roster` protocol in `games/base.py`.
+server's console log. `games/acevo_log.py` (`AcEvoRoster`) rebuilds the list from it.
 
 ### Following the log
 
@@ -454,15 +447,14 @@ arrives, never the old one. It goes when they leave.
 
 Whether to tell the user why cars are missing is decided from the running server's
 log, not its saved config, which only applies from the next Restart: the
-entrypoint's `extra args` line gives the run's flags (`Roster.reports_cars`). If that
+entrypoint's `extra args` line gives the run's flags (`AcEvoRoster.reports_cars`). If that
 line has rotated away, a messages line at Debug or Trace still shows cars are on;
-with neither, the list gives no advice. The advice itself comes from the adapter
-(`cars_advice`), so the template stays game-neutral.
+with neither, the list gives no advice. The advice itself is `acevo.cars_advice`.
 
 ### Avatars
 
-The log has each driver's Steam ID but not their avatar. A roster sets
-`Driver.steam_id`, and the list then shows `/steam/avatars/<id>`, which
+The log has each driver's Steam ID but not their avatar. The list shows
+`/steam/avatars/<id>` for each `Driver.steam_id`, which
 `services/avatars.py` answers. It finds the avatar's URL in one of two places, then
 fetches the image the same way:
 

@@ -14,10 +14,9 @@ import zipfile
 import pytest
 
 import acevo_args
-from app.games import get_adapter
+from app.games import acevo
 from helpers import edit_form
 
-ADAPTER = get_adapter("acevo")
 HX = {"HX-Request": "true"}
 
 
@@ -73,10 +72,10 @@ def instance(new_instance):
 
 @pytest.fixture
 def form(services, instance):
-    events = ADAPTER.events_for(services.store.game_dir(instance),
+    events = acevo.events_for(services.store.game_dir(instance),
                                 "GameModeType_PRACTICE")
     cota = next(e for e in events if e["track"] == "Circuit Of The Americas")
-    return edit_form(ADAPTER, cota)
+    return edit_form(cota)
 
 
 def test_empty_store(client) -> None:

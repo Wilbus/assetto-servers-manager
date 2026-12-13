@@ -12,11 +12,10 @@ import json
 import pytest
 
 import acevo_args
-from app.games import get_adapter
+from app.games import acevo
 from helpers import edit_form, unescaped
 
 HX = {"HX-Request": "true"}
-ADAPTER = get_adapter("acevo")
 
 
 def toasts(response) -> list[dict]:
@@ -27,8 +26,7 @@ def toasts(response) -> list[dict]:
 @pytest.fixture
 def created(client, services):
     """An instance made through the real create route."""
-    r = client.post("/instances/new", data={"name": "COTA Practice", "game": "acevo",
-                                            "steam_library": ""})
+    r = client.post("/instances/new", data={"name": "COTA Practice", "steam_library": ""})
     assert r.status_code == 303, r.status_code
     return services.store.get(r.headers["location"].split("/")[2])
 
@@ -36,13 +34,13 @@ def created(client, services):
 @pytest.fixture
 def cota(services, created):
     game_dir = services.store.game_dir(created)
-    return next(e for e in ADAPTER.events_for(game_dir, "GameModeType_PRACTICE")
+    return next(e for e in acevo.events_for(game_dir, "GameModeType_PRACTICE")
                 if e["track"] == "Circuit Of The Americas")
 
 
 @pytest.fixture
 def form(cota):
-    return edit_form(ADAPTER, cota)
+    return edit_form(cota)
 
 
 # -- auth ----------------------------------------------------------------------- #
@@ -90,27 +88,22 @@ def test_create_slugifies_and_seeds(client, services, created) -> None:
 
 
 def test_create_lands_on_edit_with_a_toast(client) -> None:
-    r = client.post("/instances/new", data={"name": "Fresh", "game": "acevo"})
+    r = client.post("/instances/new", data={"name": "Fresh"})
     page = client.get(r.headers["location"])
     assert "Created Fresh" in page.text
     # The flash is shown once, not on every later page.
     assert "Created Fresh" not in client.get("/").text
 
 
-def test_create_with_unknown_game_shows_the_form_again(client) -> None:
-    r = client.post("/instances/new", data={"name": "X", "game": "nope"})
-    assert r.status_code == 200 and "unknown game" in r.text
-
-
 def test_same_name_gets_a_distinct_id(client, services) -> None:
     for _ in range(2):
-        client.post("/instances/new", data={"name": "Twin", "game": "acevo"})
+        client.post("/instances/new", data={"name": "Twin"})
     assert sorted(i.id for i in services.store.list()) == ["twin", "twin-2"]
 
 
 def test_long_names_keep_ids_within_the_limit(client, services) -> None:
     for _ in range(2):
-        client.post("/instances/new", data={"name": "x" * 60, "game": "acevo"})
+        client.post("/instances/new", data={"name": "x" * 60})
     ids = sorted(i.id for i in services.store.list())
     assert len(ids) == 2 and all(len(i) <= 40 for i in ids), ids
 
@@ -367,7 +360,7 @@ def test_race_weekend_emits_all_four_sessions(client, services, created, form) -
 def test_practice_track_is_rejected_in_race_weekend(client, services, created,
                                                     form, cota) -> None:
     weekend = _weekend(services, created, form)
-    weekend["Event.SelectedTrackValue"] = ADAPTER.track_value(cota)
+    weekend["Event.SelectedTrackValue"] = acevo.track_value(cota)
     r = client.post(f"/instances/{created.id}/edit", data=weekend)
     assert "not in this build" in r.text
 
@@ -375,10 +368,10 @@ def test_practice_track_is_rejected_in_race_weekend(client, services, created,
 def _weekend(services, instance, form) -> dict:
     weekend = dict(form)
     weekend["Event.SelectedSessionTypeValue"] = "GameModeType_RACE_WEEKEND"
-    events = ADAPTER.events_for(services.store.game_dir(instance),
+    events = acevo.events_for(services.store.game_dir(instance),
                                 "GameModeType_RACE_WEEKEND")
     rw_cota = next(e for e in events if e["track"] == "Circuit Of The Americas")
-    weekend["Event.SelectedTrackValue"] = ADAPTER.track_value(rw_cota)
+    weekend["Event.SelectedTrackValue"] = acevo.track_value(rw_cota)
     for key in ("QualifyingSession", "WarmupSession", "RaceSession"):
         for name, value in (("Length", "600"), ("Hour", "14"), ("Minute", "0"),
                             ("TimeMultiplier", "1"), ("MaxWaitToBox", "10"),
@@ -404,10 +397,10 @@ def test_fragment_keeps_in_flight_edits(client, created, cota) -> None:
     r = client.get(f"/instances/{created.id}/edit/mode-fragment",
                    params={"cars_present": "1",
                            "Event.SelectedSessionTypeValue": "GameModeType_PRACTICE",
-                           "Event.SelectedTrackValue": ADAPTER.track_value(cota),
+                           "Event.SelectedTrackValue": acevo.track_value(cota),
                            "Sessions.PracticeSession.Length": "1234"})
     assert 'class="sessions"' in r.text and "freeroam_present" not in r.text
-    assert f'value="{ADAPTER.track_value(cota)}" selected' in r.text
+    assert f'value="{acevo.track_value(cota)}" selected' in r.text
     assert 'name="Sessions.PracticeSession.Length"\n               value="1234"' in r.text
 
 
@@ -431,11 +424,11 @@ def test_freeroam_round_trip(client, services, created, form) -> None:
     assert 'class="sessions"' not in r.text
     assert "Could not build" not in r.text and "valid traffic" not in r.text
 
-    fr_events = ADAPTER.events_for(services.store.game_dir(created),
+    fr_events = acevo.events_for(services.store.game_dir(created),
                                    "GameModeType_FREEROAM")
     fr = dict(switch, **{
         "freeroam_present": "1",
-        "Event.SelectedTrackValue": ADAPTER.track_value(fr_events[0]),
+        "Event.SelectedTrackValue": acevo.track_value(fr_events[0]),
         S + "Hour": "9", S + "Minute": "30", S + "TimeMultiplier": "2",
         S + "SelectedTrafficModeValue": "FreeRoamTrafficMode_Realistic",
         S + "SelectedTrafficQuantityValue": "FreeRoamTrafficQuantity_High",
@@ -484,7 +477,7 @@ def test_port_conflicts_between_instances(services, new_instance) -> None:
 
 
 def test_ports_dedupe_by_number_and_protocol() -> None:
-    specs = ADAPTER.ports({"Server": {"TcpPort": 9750, "UdpPort": 9750,
+    specs = acevo.ports({"Server": {"TcpPort": 9750, "UdpPort": 9750,
                                       "HttpPort": 8750}})
     assert sorted(s.key for s in specs) == ["8750/tcp", "9750/tcp", "9750/udp"]
 
@@ -530,7 +523,7 @@ def test_tampered_flash_is_ignored(client) -> None:
 def test_refused_start_shows_the_reason_on_the_edit_page(
         client, docker, new_instance) -> None:
     """The bug this fixes: a start refused for a port clash bounced to an edit
-    page that only ran the adapter's own checks, so it showed no reason."""
+    page that only ran the config's own checks, so it showed no reason."""
     new_instance("First", port=9750)
     second = new_instance("Second", port=9750)
     r = client.post(f"/instances/{second.id}/start", headers=HX)
@@ -627,7 +620,7 @@ def test_running_server_that_does_not_answer(client, docker, new_instance) -> No
 def test_odd_status_answers_are_not_counts(game_server, body) -> None:
     game_server.body = body
     cfg = {"Server": {"HttpPort": game_server.port}}
-    assert ADAPTER.query_players("127.0.0.1", cfg, timeout=1) is None
+    assert acevo.query_players("127.0.0.1", cfg, timeout=1) is None
 
 
 def test_list_page_shows_cards_and_polls(client, docker, game_server,

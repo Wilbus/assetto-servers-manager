@@ -4,7 +4,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{% block title %}Servers{% endblock %} · Game Server Manager</title>
+  <title>{% block title %}Servers{% endblock %} · AC EVO Server Manager</title>
   {# Attributes apply to the element that carries them, never to its children:
      an hx-select on a form must not leak into the selects inside it. #}
   <meta name="htmx-config" content='{"disableInheritance": true}'>
@@ -19,7 +19,7 @@
 <body>
 {% set path = request.url.path %}
 <header class="topbar">
-  <a class="brand" href="/"><img src="{{ asset('favicon.svg') }}" alt=""><span>Game Servers</span></a>
+  <a class="brand" href="/"><img src="{{ asset('favicon.svg') }}" alt=""><span>AC EVO Servers</span></a>
   <nav class="nav" aria-label="Main">
     <a href="/" {% if path == "/" or path.startswith("/instances") %}aria-current="page"{% endif %}>
       {{ icon('server') }}<span>Servers</span></a>

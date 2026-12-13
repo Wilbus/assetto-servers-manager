@@ -7,7 +7,7 @@
     <div>
       <a class="back-link" href="/">{{ icon('back') }} Servers</a>
       <h1>{{ instance.name }}</h1>
-      <p class="subtitle mono">{{ instance.id }} · {{ instance.adapter.display_name }}</p>
+      <p class="subtitle mono">{{ instance.id }}</p>
     </div>
     <div class="actions">
       <a class="btn" href="/instances/{{ instance.id }}/logs">{{ icon('terminal') }}<span>Logs</span></a>
@@ -23,7 +23,7 @@
 
   {% if not installed %}
     <div class="alert alert-error" role="alert">{{ icon('alert') }}
-      <p>{{ instance.adapter.executable }} was not found in <code>{{ game_dir }}</code>.
+      <p>{{ executable }} was not found in <code>{{ game_dir }}</code>.
         Car and track lists cannot be shown until the game is installed —
         <a href="/steam">install it</a> first.</p></div>
   {% endif %}

@@ -10,7 +10,7 @@ import zipfile
 
 from playwright.sync_api import expect
 
-from app.games import get_adapter, resolve_game_dir
+from app.games import acevo
 from conftest import POLL_WAIT
 from helpers import TESTS
 from test_mods_routes import generated_packfile
@@ -69,7 +69,6 @@ def test_new_server_cancel_and_custom_library(signed_in, settings, services) -> 
                           ("Final Name", str(settings.library_dir / "beta"))):
         page.fill("#name", name)
         page.fill("#steam_library", library)
-    expect(page.locator("#game")).to_have_value("acevo")  # the only game there is
     page.get_by_role("button", name="Create").click()
     signed_in.toast("Created Final Name")
     instance = services.store.get("final-name")
@@ -115,7 +114,7 @@ def test_restart_and_stop_from_the_edit_page(signed_in, new_instance, docker) ->
 
 def test_missing_game_warning_links_to_steam(signed_in, new_instance, settings) -> None:
     instance = new_instance()
-    resolve_game_dir(settings.library_dir, get_adapter("acevo")).unlink()
+    acevo.game_dir_in(settings.library_dir).unlink()
     page = signed_in.goto(f"/instances/{instance.id}/edit")
     expect(page.get_by_text("was not found in")).to_be_visible()
     expect(page.get_by_text("No car list available")).to_be_visible()

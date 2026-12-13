@@ -145,7 +145,7 @@ def wait_no_running_job(client: httpx.Client, timeout: float = 30) -> None:
 def install(client: httpx.Client) -> None:
     wait_no_running_job(client)
     r = client.post("/steam/install",
-                    data={"game": "acevo", "verify_files": "1"})
+                    data={"verify_files": "1"})
     assert r.status_code == 303, (r.status_code, r.text[:200])
     assert "acevo_flash" in r.cookies  # "Started installing ..." for the next page
 

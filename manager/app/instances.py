@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .config import Settings
-from .games import GameAdapter, get_adapter, resolve_game_dir
+from .games import acevo
 from .mods import iter_packages
 from .util.fs import chown_paths, link_or_copy, write_atomic
 
@@ -68,31 +68,20 @@ class InstanceNotFound(InstanceError):
 class Instance:
     id: str
     name: str
-    game: str
     created: str
     autostart: bool = False
     steam_library: str | None = None  # host path; None means the default library
-    # "host" or "bridge". Host networking is the default because the AC EVO
-    # backend's UDP reachability probe fails through Docker's NAT publishing --
-    # see docker_ctl.create(). Bridge is kept for games that do not care.
-    network_mode: str = "host"
     # Docker's log cap for this server's container (see docker_ctl.log_config).
     log_max_mb: int = DEFAULT_LOG_MAX_MB
     meta: dict = field(default_factory=dict)
-
-    @property
-    def adapter(self) -> GameAdapter:
-        return get_adapter(self.game)
 
     def to_meta(self) -> dict:
         return {
             "id": self.id,
             "name": self.name,
-            "game": self.game,
             "created": self.created,
             "autostart": self.autostart,
             "steam_library": self.steam_library,
-            "network_mode": self.network_mode,
             "log_max_mb": self.log_max_mb,
             **self.meta,
         }
@@ -135,21 +124,22 @@ class InstanceStore:
         if not LOOKUP_RE.match(instance_id) or not path.is_file():
             raise InstanceNotFound(f"No such instance: {instance_id}")
         meta = json.loads(path.read_text())
+        # Dropped rather than carried in `meta`: every server is AC EVO on the
+        # host network now, so the next save_meta leaves these out.
         known = {f.name for f in dataclasses.fields(Instance)} - {"meta"}
+        known |= {"game", "network_mode"}
         return Instance(
             id=meta.get("id", instance_id),
             name=meta.get("name", instance_id),
-            game=meta.get("game", "acevo"),
             created=meta.get("created", ""),
             autostart=bool(meta.get("autostart", False)),
             steam_library=meta.get("steam_library") or None,
-            network_mode=meta.get("network_mode") or "host",
             log_max_mb=_log_max_mb(meta.get("log_max_mb")),
             meta={k: v for k, v in meta.items() if k not in known},
         )
 
     def load_config(self, instance: Instance) -> dict:
-        path = self.dir_for(instance.id) / instance.adapter.config_filename
+        path = self.dir_for(instance.id) / acevo.CONFIG_FILENAME
         if not path.is_file():
             raise InstanceError(f"{instance.id} has no {path.name}")
         return json.loads(path.read_text(encoding="utf-8-sig"))
@@ -158,7 +148,7 @@ class InstanceStore:
         # Mods first: sync_mods refuses some configs, and a caller told "not saved"
         # must find nothing saved. It only reads cfg, so this ordering is free.
         self.sync_mods(instance, cfg)
-        path = self.dir_for(instance.id) / instance.adapter.config_filename
+        path = self.dir_for(instance.id) / acevo.CONFIG_FILENAME
         write_atomic(path, json.dumps(cfg, indent=2, ensure_ascii=False))
         # The atomic replace leaves a fresh root-owned file, so re-apply ownership
         # or the server loses read access after the first edit.
@@ -182,12 +172,7 @@ class InstanceStore:
         Rebuilt from scratch rather than patched: deselecting a car has to actually
         remove the content, and a half-updated directory is worse than a slow one.
         """
-        adapter = instance.adapter
-        mod_cars = getattr(adapter, "mod_cars", None)
-        if mod_cars is None:
-            return  # a game with no mod support
-
-        selected = adapter.selected_cars(cfg)
+        selected = acevo.selected_cars(cfg)
 
         target = self.mods_dir_for(instance.id)
         staging = target.with_name(target.name + ".tmp")
@@ -196,7 +181,7 @@ class InstanceStore:
 
         placed: dict[str, str] = {}  # filename -> package that put it there
         for package in iter_packages(self.settings.mods_dir):
-            if not any(car["name"] in selected for car in mod_cars(package.path)):
+            if not any(car["name"] in selected for car in acevo.mod_cars(package.path)):
                 continue
             for source in package.files:
                 if source.name in placed:
@@ -223,17 +208,16 @@ class InstanceStore:
 
     def game_dir(self, instance: Instance) -> Path:
         """Manager-visible path to the installed game for this instance."""
-        return resolve_game_dir(self.local_library(instance), instance.adapter)
+        return acevo.game_dir_in(self.local_library(instance))
 
     def host_game_dir(self, instance: Instance) -> str:
         """The same directory as the Docker daemon must be told about it."""
-        return str(resolve_game_dir(self.host_library(instance), instance.adapter))
+        return str(acevo.game_dir_in(self.host_library(instance)))
 
     # -- writing -------------------------------------------------------------
 
-    def create(self, name: str, game: str, cfg: dict | None = None,
+    def create(self, name: str, cfg: dict | None = None,
                steam_library: str | None = None) -> Instance:
-        adapter = get_adapter(game)
         instance_id = self._unique_id(slugify(name))
         directory = self.dir_for(instance_id)
         if directory.exists():
@@ -242,7 +226,6 @@ class InstanceStore:
         instance = Instance(
             id=instance_id,
             name=name.strip() or instance_id,
-            game=game,
             created=datetime.now(timezone.utc).isoformat(timespec="seconds"),
             steam_library=steam_library,
         )
@@ -253,7 +236,7 @@ class InstanceStore:
         # source itself, as root, and the game then cannot read it.
         (directory / "mods").mkdir(exist_ok=True)
         self.save_meta(instance)
-        self.save_config(instance, cfg if cfg is not None else adapter.default_config())
+        self.save_config(instance, cfg if cfg is not None else acevo.default_config())
         self.grant_server_access(instance)
         return instance
 
@@ -269,7 +252,7 @@ class InstanceStore:
         # config is only read. Results writing may still fail in that case.
         chown_paths([directory, directory / "results", directory / "logs",
                      directory / "mods", *(directory / "mods").glob("*"),
-                     directory / instance.adapter.config_filename],
+                     directory / acevo.CONFIG_FILENAME],
                     self.settings.server_uid)
 
     def save_meta(self, instance: Instance) -> None:
@@ -299,7 +282,7 @@ class InstanceStore:
         Checked before create and before applying an edit, because two servers
         sharing a port fail at bind time with an error nobody reads.
         """
-        wanted = {spec.key: spec for spec in instance.adapter.ports(cfg)}
+        wanted = {spec.key: spec for spec in acevo.ports(cfg)}
         problems = []
         for other in self.list():
             if other.id == instance.id:
@@ -308,7 +291,7 @@ class InstanceStore:
                 other_cfg = self.load_config(other)
             except InstanceError:
                 continue
-            for spec in other.adapter.ports(other_cfg):
+            for spec in acevo.ports(other_cfg):
                 if spec.key in wanted:
                     problems.append(
                         f"Port {spec.port}/{spec.protocol} is already used by "

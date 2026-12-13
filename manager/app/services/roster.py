@@ -18,7 +18,7 @@ import threading
 from datetime import datetime
 
 from ..docker_ctl import DockerController, DockerError
-from ..games import Driver, Roster
+from ..games.acevo_log import AcEvoRoster, Driver
 from ..instances import Instance, InstanceStore
 
 log = logging.getLogger(__name__)
@@ -32,8 +32,8 @@ class _Watch:
     moment the run started."""
 
     def __init__(self, instance: Instance, since: datetime,
-                 docker: DockerController, roster: Roster) -> None:
-        self._roster = roster
+                 docker: DockerController) -> None:
+        self._roster = AcEvoRoster()
         self._lock = threading.Lock()
         self._done = threading.Event()
         self._follower = docker.follow(instance, since=since)
@@ -124,14 +124,9 @@ class RosterWatcher:
 
     # -- work ------------------------------------------------------------------
 
-    @staticmethod
-    def supports(instance: Instance) -> bool:
-        """Whether this game's server log can say who is on (see Roster)."""
-        return hasattr(instance.adapter, "new_roster")
-
     def sync(self) -> None:
-        """Follow every running server that can list players; stop following
-        the rest. Called by the supervisor, and directly by tests."""
+        """Follow every running server; stop following the rest. Called by the
+        supervisor, and directly by tests."""
         try:
             statuses = self.docker.statuses()
         except DockerError:
@@ -140,7 +135,7 @@ class RosterWatcher:
         running: dict[str, Instance] = {}
         for instance in self.store.list():
             status = statuses.get(self.docker.container_name(instance))
-            if status is not None and status.running and self.supports(instance):
+            if status is not None and status.running:
                 running[instance.id] = instance
 
         with self._lock:
@@ -163,8 +158,7 @@ class RosterWatcher:
                 continue
             if not status.running or status.started_at is None:
                 continue  # stopped between the list call and now
-            watch = _Watch(instance, status.started_at, self.docker,
-                           instance.adapter.new_roster())
+            watch = _Watch(instance, status.started_at, self.docker)
             with self._lock:
                 self._watches[instance_id] = watch
             if current is not None:
@@ -172,14 +166,14 @@ class RosterWatcher:
 
     def snapshot(self, instance: Instance) -> list[Driver] | None:
         """The drivers on a server right now, or None when its log is not being
-        followed (not running, just started, or not a game that can say)."""
+        followed (not running, or just started)."""
         with self._lock:
             watch = self._watches.get(instance.id)
         return None if watch is None else watch.drivers()
 
     def reports_cars(self, instance: Instance) -> bool | None:
         """Whether a server's current run logs its drivers' cars, or None when
-        that is not known (see snapshot, and Roster.reports_cars)."""
+        that is not known (see snapshot, and AcEvoRoster.reports_cars)."""
         with self._lock:
             watch = self._watches.get(instance.id)
         return None if watch is None else watch.reports_cars()

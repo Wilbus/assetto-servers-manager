@@ -18,6 +18,7 @@ from urllib.parse import parse_qs, urlsplit
 from docker.errors import ImageNotFound, NotFound
 
 from app.docker_ctl import MISSING, DockerController, DockerError, Status
+from app.games import acevo
 from app.instances import Instance
 from app.services.avatars import PLAYER_SUMMARIES
 
@@ -107,7 +108,7 @@ class FakeDocker(DockerController):
         self._check("status")
         return self._status(self.containers.get(self.container_name(instance)))
 
-    def needs_recreate(self, instance: Instance, cfg: dict) -> str | None:
+    def needs_recreate(self, instance: Instance) -> str | None:
         self._check("needs_recreate")
         exists = self.container_name(instance) in self.containers
         return self.stale if exists else None
@@ -116,20 +117,20 @@ class FakeDocker(DockerController):
         self._check("host_port_conflicts")
         mine = self.container_name(instance)
         return [f"Port {spec.key} is already published by container {owner!r}"
-                for spec in instance.adapter.ports(cfg)
+                for spec in acevo.ports(cfg)
                 if (owner := self.taken_ports.get(spec.key)) and owner != mine]
 
     # -- lifecycle ------------------------------------------------------------
 
-    def create(self, instance: Instance, cfg: dict, recreate: bool = False):
+    def create(self, instance: Instance, recreate: bool = False):
         self._check("create")
         self.calls.append(("create", instance.id))
         return self.containers.setdefault(self.container_name(instance),
                                           FakeContainer())
 
-    def start(self, instance: Instance, cfg: dict) -> None:
+    def start(self, instance: Instance) -> None:
         self._check("start")
-        container = self.create(instance, cfg)
+        container = self.create(instance)
         self.calls.append(("start", instance.id))
         container.state, container.exit_code = "running", 0
         container.starts += 1
@@ -141,11 +142,11 @@ class FakeDocker(DockerController):
             container.state, container.exit_code = "exited", 0
         self._end_follows(instance)
 
-    def restart(self, instance: Instance, cfg: dict) -> None:
+    def restart(self, instance: Instance) -> None:
         self._check("restart")
         self.calls.append(("restart", instance.id))
         self._end_follows(instance)
-        self.start(instance, cfg)
+        self.start(instance)
 
     def remove(self, instance: Instance) -> None:
         self._check("remove")

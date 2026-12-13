@@ -21,10 +21,7 @@
     </form>
   </header>
 
-  {% if not view.supported %}
-    <p class="muted" data-testid="players-empty">
-      {{ instance.adapter.display_name }} servers can't list their players.</p>
-  {% elif not row.running %}
+  {% if not row.running %}
     <p class="muted" data-testid="players-empty">The server is not running.</p>
   {% elif view.drivers is none %}
     <p class="muted" data-testid="players-empty">Reading the server log…</p>
@@ -45,16 +42,13 @@
         </thead>
         <tbody>
           {% for d in view.drivers %}
-            <tr data-testid="player" data-player="{{ d.player_id }}">
+            <tr data-testid="player" data-player="{{ d.steam_id }}">
               <td><span class="driver">
-                {% if d.steam_id %}
-                  {# Lazy: a full freeroam server lists hundreds. #}
-                  <img class="avatar" src="/steam/avatars/{{ d.steam_id }}" alt=""
-                       width="24" height="24" loading="lazy" data-testid="avatar">
-                {% endif %}
-                {% if d.profile_url %}
-                  <a href="{{ d.profile_url }}" target="_blank" rel="noopener noreferrer">{{ d.name }}</a>
-                {% else %}<span>{{ d.name }}</span>{% endif %}
+                {# Lazy: a full freeroam server lists hundreds. #}
+                <img class="avatar" src="/steam/avatars/{{ d.steam_id }}" alt=""
+                     width="24" height="24" loading="lazy" data-testid="avatar">
+                <a href="https://steamcommunity.com/profiles/{{ d.steam_id }}" target="_blank"
+                   rel="noopener noreferrer">{{ d.name }}</a>
               </span></td>
               <td data-testid="car"
                   {% if not d.car %}class="muted" title="Not reported by the server (yet)"{% endif %}>

@@ -29,7 +29,7 @@ def watcher(services, docker):
 def running(services, docker, new_instance):
     instance = new_instance()
     docker.logs[instance.id] = [join_line("Ava Racer", AVA)]
-    docker.start(instance, services.store.load_config(instance))
+    docker.start(instance)
     return instance
 
 
@@ -67,7 +67,7 @@ def test_a_restart_starts_the_roster_over(watcher, services, docker, running):
 
     # The restart ends the old log stream, as the container stops.
     docker.logs[running.id] = [join_line("Sam Drift", SAM)]
-    docker.restart(running, services.store.load_config(running))
+    docker.restart(running)
     # Until the watcher catches up, it says it does not know rather than show
     # the last run's players.
     wait_for(lambda: watcher.snapshot(running) is None)

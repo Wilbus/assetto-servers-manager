@@ -20,11 +20,9 @@ from pathlib import Path
 
 from app import mods
 from app.config import Settings
-from app.games.acevo import AcEvoAdapter
+from app.games import acevo
 from app.instances import InstanceError, InstanceStore
 from app.mods import Package
-
-ADAPTER = AcEvoAdapter()
 
 
 def _settings(root: Path) -> Settings:
@@ -63,7 +61,7 @@ def test_reads_wrapped_and_bare_and_listed_shapes() -> None:
 
     found = {car["name"]
              for package in mods.iter_packages(mods_dir)
-             for car in ADAPTER.mod_cars(package.path)}
+             for car in acevo.mod_cars(package.path)}
     assert found == {"w1", "b1", "c1"}, found
     shutil.rmtree(root)
 
@@ -71,7 +69,7 @@ def test_reads_wrapped_and_bare_and_listed_shapes() -> None:
 def test_fills_defaults_the_car_table_needs() -> None:
     root = Path(tempfile.mkdtemp())
     _package(root / "mods", "p", [{"name": "only_a_name"}])
-    car = ADAPTER.mod_cars(root / "mods" / "p")[0]
+    car = acevo.mod_cars(root / "mods" / "p")[0]
     # edit.html formats performance_indicator with %.1f and shows display_name.
     assert car["performance_indicator"] == 0.0
     assert car["display_name"] == "only_a_name"
@@ -84,7 +82,7 @@ def test_unreadable_json_is_skipped_not_fatal() -> None:
     path = _package(root / "mods", "p", [{"name": "good"}])
     (path / "broken.json").write_text("{not json")
     (path / "notacar.json").write_text(json.dumps({"description": "readme"}))
-    assert [c["name"] for c in ADAPTER.mod_cars(path)] == ["good"]
+    assert [c["name"] for c in acevo.mod_cars(path)] == ["good"]
     shutil.rmtree(root)
 
 
@@ -101,7 +99,7 @@ def test_catalog_appends_mods_without_shadowing_stock_cars() -> None:
     _package(root / "mods", "pack", [{"name": "modcar"},
                                      {"name": "preset_stock"}])
 
-    cars = ADAPTER.catalog(game_dir, root / "mods")["cars"]
+    cars = acevo.catalog(game_dir, root / "mods")["cars"]
     names = [c["name"] for c in cars]
     assert names == ["preset_stock", "modcar"], names
     assert cars[0].get("is_mod") is not True, "a mod must not shadow a stock car"
@@ -114,7 +112,7 @@ def test_catalog_without_mods_dir_is_unchanged() -> None:
     game_dir = root / "game"
     game_dir.mkdir()
     (game_dir / "cars.json").write_text(json.dumps({"cars": [{"name": "a"}]}))
-    assert [c["name"] for c in ADAPTER.catalog(game_dir)["cars"]] == ["a"]
+    assert [c["name"] for c in acevo.catalog(game_dir)["cars"]] == ["a"]
     shutil.rmtree(root)
 
 
@@ -125,7 +123,7 @@ def test_selecting_a_mod_car_appends_it_to_the_config() -> None:
     """The bug this whole feature turns on: the car table renders from the catalog
     but the grid lives in the config, which ships as a fixed 97-car seed."""
     cfg = {"Event": {"Cars": [{"name": "stock", "is_selected": False}]}}
-    ADAPTER.apply_form(cfg, {
+    acevo.apply_form(cfg, {
         "cars_present": ["1"],
         "cars": ["stock", "modcar"],
         "mod.modcar": ["1"],
@@ -142,7 +140,7 @@ def test_selecting_a_mod_car_appends_it_to_the_config() -> None:
 def test_selected_mod_car_reaches_the_server_config() -> None:
     import acevo_args
     cfg = {"Server": {}, "Event": {"Cars": []}}
-    ADAPTER.apply_form(cfg, {"cars_present": ["1"], "cars": ["modcar"],
+    acevo.apply_form(cfg, {"cars_present": ["1"], "cars": ["modcar"],
                              "mod.modcar": ["1"]})
     cfg["Server"] = {
         "TcpPort": 9700, "UdpPort": 9700, "HttpPort": 8080, "ServerName": "s",
@@ -167,11 +165,11 @@ def test_validate_rejects_a_selected_mod_car_with_no_package() -> None:
                   "Cars": [{"name": "ghost", "is_selected": True, "is_mod": True}]},
         "Sessions": {},
     }
-    errors = ADAPTER.validate(cfg, None, root / "mods")
+    errors = acevo.validate(cfg, None, root / "mods")
     assert any("ghost" in e and "mods folder" in e for e in errors), errors
 
     _package(root / "mods", "pack", [{"name": "ghost"}])
-    errors = ADAPTER.validate(cfg, None, root / "mods")
+    errors = acevo.validate(cfg, None, root / "mods")
     assert not any("ghost" in e for e in errors), errors
     shutil.rmtree(root)
 
@@ -183,7 +181,7 @@ def _store_with_instance(root: Path) -> tuple[InstanceStore, object]:
     settings = _settings(root)
     settings.mods_dir.mkdir(parents=True, exist_ok=True)
     store = InstanceStore(settings)
-    instance = store.create(name="srv", game="acevo", cfg={"Event": {"Cars": []}})
+    instance = store.create(name="srv", cfg={"Event": {"Cars": []}})
     return store, instance
 
 
@@ -224,7 +222,7 @@ def test_deselecting_removes_the_content() -> None:
 def test_instances_do_not_see_each_others_mods() -> None:
     root = Path(tempfile.mkdtemp())
     store, first = _store_with_instance(root)
-    second = store.create(name="other", game="acevo", cfg={"Event": {"Cars": []}})
+    second = store.create(name="other", cfg={"Event": {"Cars": []}})
     _package(store.settings.mods_dir, "pack", [{"name": "car"}])
 
     store.sync_mods(first, {"Event": {"Cars": [{"name": "car",
@@ -297,7 +295,7 @@ def test_upload_zip_installs_a_package() -> None:
                    {"coolcar/coolcar.json": json.dumps({"name": "coolcar"}).encode()})
     package = mods.install(root / "mods", "Cool Car v2.zip", archive)
     assert package.name == "Cool-Car-v2", package.name
-    assert [c["name"] for c in ADAPTER.mod_cars(package.path)] == ["coolcar"]
+    assert [c["name"] for c in acevo.mod_cars(package.path)] == ["coolcar"]
     shutil.rmtree(root)
 
 
@@ -368,21 +366,21 @@ def test_generated_json_is_selectable() -> None:
     """The whole point: a definition built from a packfile has to behave exactly
     like one the mod author shipped."""
     root = Path(tempfile.mkdtemp())
-    doc = ADAPTER.mod_json_for("my_mod_car", {
+    doc = acevo.mod_json_for("my_mod_car", {
         "display_name": "My Mod Car", "property_1": 1, "property_2": 2,
         "property_3": 0})
     path = root / "mods" / "my_mod_car"
     path.mkdir(parents=True)
     (path / "my_mod_car.json").write_text(json.dumps(doc))
 
-    cars = ADAPTER.mod_cars(path)
+    cars = acevo.mod_cars(path)
     assert [c["name"] for c in cars] == ["my_mod_car"], cars
     assert cars[0]["display_name"] == "My Mod Car"
     assert cars[0]["property_2"] == 2
     assert cars[0]["is_mod"] is True
     # and it survives the round trip into a config and out to the server document
     cfg = {"Event": {"Cars": []}}
-    ADAPTER.apply_form(cfg, {"cars_present": ["1"], "cars": ["my_mod_car"],
+    acevo.apply_form(cfg, {"cars_present": ["1"], "cars": ["my_mod_car"],
                              "mod.my_mod_car": ["1"]})
     assert cfg["Event"]["Cars"][0]["name"] == "my_mod_car"
     shutil.rmtree(root)
@@ -390,7 +388,7 @@ def test_generated_json_is_selectable() -> None:
 
 def test_mod_json_for_falls_back_to_the_id() -> None:
     """A packfile with no readable car still gets a usable document."""
-    doc = ADAPTER.mod_json_for("fallback_car", None)["cars"][0]
+    doc = acevo.mod_json_for("fallback_car", None)["cars"][0]
     assert doc["name"] == doc["display_name"] == "fallback_car"
     assert doc["performance_indicator"] == 0.0
     assert doc["property_1"] == doc["property_2"] == doc["property_3"] == 0
@@ -400,7 +398,7 @@ def test_mod_json_for_falls_back_to_the_id() -> None:
 
 def test_mod_json_carries_everything_recovered() -> None:
     """The definition should describe the content, not just satisfy the car table."""
-    doc = ADAPTER.mod_json_for("preset_example_mech_1", {
+    doc = acevo.mod_json_for("preset_example_mech_1", {
         "display_name": "Example GT Coupe", "brand": "Examplecar", "year": 2026,
         "property_1": 1, "property_2": 0, "property_3": 0,
         "sub_categories": ["rwd", "front_engine", "estate", "turbo"],
@@ -419,10 +417,10 @@ def test_extra_fields_do_not_disturb_the_car_table() -> None:
     root = Path(tempfile.mkdtemp())
     path = root / "mods" / "rich"
     path.mkdir(parents=True)
-    (path / "rich.json").write_text(json.dumps(ADAPTER.mod_json_for("rich_car", {
+    (path / "rich.json").write_text(json.dumps(acevo.mod_json_for("rich_car", {
         "display_name": "Rich Car", "brand": "Marque", "year": 1999,
         "sub_categories": ["awd", "turbo"]})))
-    car = ADAPTER.mod_cars(path)[0]
+    car = acevo.mod_cars(path)[0]
     assert car["name"] == "rich_car" and car["is_mod"] is True
     assert car["performance_indicator"] == 0.0   # what edit.html formats
     assert car["sub_categories"] == ["awd", "turbo"], car
@@ -432,7 +430,7 @@ def test_extra_fields_do_not_disturb_the_car_table() -> None:
 def test_describe_packfile_without_a_packfile() -> None:
     root = Path(tempfile.mkdtemp())
     path = _package(root / "mods", "jsononly", [{"name": "car"}])
-    assert ADAPTER.describe_packfile(path) == {}
+    assert acevo.describe_packfile(path) == {}
     shutil.rmtree(root)
 
 
@@ -441,7 +439,7 @@ def test_bare_json_upload_and_delete() -> None:
     loose = root / "single.json"
     loose.write_text(json.dumps({"name": "single_car"}))
     package = mods.install(root / "mods", "single.json", loose)
-    assert [c["name"] for c in ADAPTER.mod_cars(package.path)] == ["single_car"]
+    assert [c["name"] for c in acevo.mod_cars(package.path)] == ["single_car"]
 
     mods.delete(root / "mods", "single")
     assert mods.iter_packages(root / "mods") == []

@@ -1,9 +1,9 @@
 """Mod packages as the user handles them: upload, correct, re-read, delete.
 
 `app.mods` is the content-agnostic store (directories, safe extraction). This layer
-is where a package meets the game: the adapter reads what cars it declares, writes
-a definition for a mod that shipped without one, and every instance using it is
-re-synced after a change.
+is where a package meets the game: `games.acevo` reads what cars it declares, this
+writes a definition for a mod that shipped without one, and every instance using it
+is re-synced after a change.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from pathlib import Path
 
 from .. import mods
 from ..config import Settings
-from ..games import GameAdapter
+from ..games import acevo
 from ..instances import InstanceError, InstanceStore
 from ..mods import ModError, Package
 from ..util.fs import chown_tree
@@ -33,11 +33,9 @@ class Outcome:
 
 
 class ModService:
-    def __init__(self, settings: Settings, store: InstanceStore,
-                 adapter: GameAdapter) -> None:
+    def __init__(self, settings: Settings, store: InstanceStore) -> None:
         self.settings = settings
         self.store = store
-        self.adapter = adapter
 
     @property
     def store_dir(self) -> str:
@@ -58,11 +56,11 @@ class ModService:
                 cfg = self.store.load_config(instance)
             except InstanceError:
                 continue
-            selections[instance.name] = instance.adapter.selected_cars(cfg)
+            selections[instance.name] = acevo.selected_cars(cfg)
 
         packages = []
         for package in mods.iter_packages(self.settings.mods_dir):
-            cars = self.adapter.mod_cars(package.path)
+            cars = acevo.mod_cars(package.path)
             names = {car["name"] for car in cars}
             # Read back what install time recorded rather than rescanning: a
             # packfile is hundreds of megabytes and this page is not worth that.
@@ -91,7 +89,7 @@ class ModService:
         record = self._prepare(package, mods.package_name(filename))
         self._finish(package, record)
 
-        cars = self.adapter.mod_cars(package.path)
+        cars = acevo.mod_cars(package.path)
         if not cars:
             return Outcome(
                 f"Uploaded {package.name!r}, but it declares no cars and none could "
@@ -126,7 +124,7 @@ class ModService:
                            "so there is nothing to regenerate.")
 
         # Confirm there is something to replace it with before removing what works.
-        if not self.adapter.describe_packfile(package.path).get("cars"):
+        if not acevo.describe_packfile(package.path).get("cars"):
             raise ModError(f"No car could be read from {name!r}'s packfile, so its "
                            "existing definition was left alone.")
 
@@ -137,7 +135,7 @@ class ModService:
         self._finish(package, self._prepare(package, name))
         self.resync_all()
 
-        cars = self.adapter.mod_cars(package.path)
+        cars = acevo.mod_cars(package.path)
         found = cars[0]["display_name"] if cars else "no car found"
         return Outcome(f"Re-read {name!r} from its packfile: {found}.")
 
@@ -201,7 +199,7 @@ class ModService:
 
     def _write_definition(self, package: Package, ids: list[str], car: dict) -> None:
         (package.path / f"{package.name}.json").write_text(
-            json.dumps(self.adapter.mod_json_for(ids, car), indent=2,
+            json.dumps(acevo.mod_json_for(ids, car), indent=2,
                        ensure_ascii=False))
 
     def _prepare(self, package: Package, fallback_id: str,
@@ -226,7 +224,7 @@ class ModService:
             "warnings": [],
         }
 
-        described = self.adapter.describe_packfile(package.path)
+        described = acevo.describe_packfile(package.path)
         if not described:
             record["car_ids"] = car_ids or [fallback_id]
             return record  # a .json-only package: nothing to read, nothing to check
@@ -266,7 +264,7 @@ class ModService:
                     "SDK-generated .json if they should differ.")
         else:
             # Someone shipped a .json. Trust it, but check it belongs to this content.
-            declared = {car["name"] for car in self.adapter.mod_cars(package.path)}
+            declared = {car["name"] for car in acevo.mod_cars(package.path)}
             if presets and declared and not (declared & set(presets)):
                 record["warnings"].append(
                     f"The .json declares {', '.join(sorted(declared))}, but the "

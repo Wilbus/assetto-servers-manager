@@ -4,7 +4,7 @@
          data-testid="instance-card" data-instance="{{ instance.id }}">
   <header class="instance-head">
     <h2><a href="/instances/{{ instance.id }}/edit">{{ instance.name }}</a></h2>
-    <p class="meta mono">{{ instance.id }} · {{ instance.adapter.display_name }}</p>
+    <p class="meta mono">{{ instance.id }}</p>
   </header>
 
   {% include "_status.html" %}

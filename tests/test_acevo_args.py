@@ -112,8 +112,8 @@ def test_the_form_offers_exactly_the_known_wine_debug_choices() -> None:
 
 
 def test_the_form_has_a_level_for_every_channel() -> None:
-    from app.games.acevo import LOG_LEVEL_OPTIONS, adapter
-    fields = [f for f in adapter.fields() if f.section == "Logging"]
+    from app.games.acevo import FIELDS, LOG_LEVEL_OPTIONS
+    fields = [f for f in FIELDS if f.section == "Logging"]
     assert [f.path for f in fields] == [
         f"Debug.{acevo_args.log_level_key(c)}" for c in acevo_args.LOG_CHANNELS]
     assert [key for key, _ in LOG_LEVEL_OPTIONS] == acevo_args.LOG_LEVELS

@@ -85,7 +85,7 @@ def client(app):
 def make_instance(services, name: str = "Test Server", *, port: int = 9700,
                   http_port: int | None = None):
     """A saved, valid instance on its own ports."""
-    instance = services.store.create(name=name, game="acevo")
+    instance = services.store.create(name=name)
     cfg = services.store.load_config(instance)
     cfg["Server"].update(TcpPort=port, UdpPort=port,
                          HttpPort=http_port if http_port is not None else port + 1000)

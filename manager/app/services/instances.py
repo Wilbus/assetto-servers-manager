@@ -12,7 +12,8 @@ from dataclasses import dataclass, field
 
 from ..config import Settings
 from ..docker_ctl import MISSING, DockerController, DockerError, Status
-from ..games import Driver, PortSpec
+from ..games import acevo
+from ..games.acevo_log import Driver
 from ..instances import (
     LOG_MAX_MB_RANGE,
     Instance,
@@ -20,7 +21,6 @@ from ..instances import (
     InstanceStore,
     parse_log_max_mb,
 )
-from ..steam import is_installed
 from ..util.dotpath import get_path
 from .players import PlayerProbe
 from .roster import RosterWatcher
@@ -45,7 +45,7 @@ class InstanceRow:
     status: Status | None          # None when Docker could not be asked
     error: str | None
     summary: dict[str, str] = field(default_factory=dict)
-    ports: list[PortSpec] = field(default_factory=list)
+    ports: list[acevo.PortSpec] = field(default_factory=list)
     players: int | None = None     # None: not running, or it did not answer
     max_players: int | None = None
 
@@ -66,7 +66,6 @@ class PlayersView:
     """What the Players list shows for one server."""
 
     row: InstanceRow               # status, the server's own count, the cap
-    supported: bool                # the game can list players from its log
     drivers: list[Driver] | None   # None: not running, or not read yet
     has_laps: bool                 # show the lap columns (not in freeroam)
     cars_advice: str | None = None  # why cars are missing, if the log says so
@@ -136,10 +135,10 @@ class InstanceService:
             instance=instance,
             status=status,
             error=docker_error,
-            summary=instance.adapter.summary(cfg) if cfg else {},
-            ports=instance.adapter.ports(cfg) if cfg else [],
+            summary=acevo.summary(cfg) if cfg else {},
+            ports=acevo.ports(cfg) if cfg else [],
             players=counts.get(instance.id),
-            max_players=instance.adapter.max_players(cfg) if cfg else None,
+            max_players=acevo.max_players(cfg) if cfg else None,
         ) for instance, cfg, status in loaded]
 
     def row(self, instance: Instance) -> InstanceRow:
@@ -149,25 +148,23 @@ class InstanceService:
         """Who is on a server: names from its log (followed live by the roster
         watcher), checked against the count the server itself reports."""
         row = self.row(instance)
-        if not self.roster.supports(instance):
-            return PlayersView(row=row, supported=False, drivers=None, has_laps=False)
         try:
             cfg = self.store.load_config(instance)
         except InstanceError:
             cfg = {}
-        has_laps = bool(cfg) and instance.adapter.has_laps(cfg)
+        has_laps = bool(cfg) and acevo.has_laps(cfg)
 
         drivers = self.roster.snapshot(instance) if row.running else None
         # Judged from the running server's own log, not the saved config: a
         # change to the config only applies from the next Restart.
-        cars_advice = (instance.adapter.cars_advice(cfg) if drivers is not None
+        cars_advice = (acevo.cars_advice(cfg) if drivers is not None
                        and self.roster.reports_cars(instance) is False else None)
         if drivers is not None and has_laps:
             # Fastest first, then drivers without a lap yet; a stable sort keeps
             # each group in join order.
             drivers = sorted(drivers, key=lambda d: (d.best_ms is None, d.best_ms or 0))
-        return PlayersView(row=row, supported=True, drivers=drivers,
-                           has_laps=has_laps, cars_advice=cars_advice)
+        return PlayersView(row=row, drivers=drivers, has_laps=has_laps,
+                           cars_advice=cars_advice)
 
     def preflight(self, instance: Instance, cfg: dict) -> list[str]:
         """Every reason this config should not be saved or started.
@@ -176,8 +173,8 @@ class InstanceService:
         so a start refused for a port clash shows the same reason on the page it
         bounces to.
         """
-        errors = instance.adapter.validate(cfg, self.store.game_dir(instance),
-                                           self.settings.mods_dir)
+        errors = acevo.validate(cfg, self.store.game_dir(instance),
+                                self.settings.mods_dir)
         errors += self.store.port_conflicts(instance, cfg)
         try:
             errors += self.docker.host_port_conflicts(instance, cfg)
@@ -190,21 +187,22 @@ class InstanceService:
     def edit_view(self, instance: Instance, cfg: dict) -> dict:
         """Template context for the edit page, from `cfg` as given (saved or not)."""
         game_dir = self.store.game_dir(instance)
-        installed = is_installed(game_dir, instance.adapter.executable)
+        installed = acevo.is_installed(game_dir)
         try:
-            recreate_reason = self.docker.needs_recreate(instance, cfg)
+            recreate_reason = self.docker.needs_recreate(instance)
         except DockerError:
             recreate_reason = None
         return {
             "instance": instance,
             "cfg": cfg,
             "installed": installed,
+            "executable": acevo.EXECUTABLE,
             "game_dir": game_dir,
             "row": self.row(instance),
             "recreate_reason": recreate_reason,
             "log_max_mb_range": LOG_MAX_MB_RANGE,
             "get": get_path,
-            **instance.adapter.edit_context(cfg, self._catalog(instance, installed)),
+            **acevo.edit_context(cfg, self._catalog(instance, installed)),
         }
 
     def fragment_view(self, instance: Instance, form: dict[str, list[str]]) -> dict:
@@ -215,20 +213,18 @@ class InstanceService:
         as "off", so the view falls back to the saved config.
         """
         cfg = self.store.load_config(instance)
-        view = (instance.adapter.apply_form(deepcopy(cfg), form)
+        view = (acevo.apply_form(deepcopy(cfg), form)
                 if "cars_present" in form else cfg)
-        installed = is_installed(self.store.game_dir(instance),
-                                 instance.adapter.executable)
+        installed = acevo.is_installed(self.store.game_dir(instance))
         return {"cfg": view, "get": get_path,
-                **instance.adapter.edit_context(view, self._catalog(instance,
-                                                                     installed))}
+                **acevo.edit_context(view, self._catalog(instance, installed))}
 
     def save(self, instance: Instance, form: dict[str, list[str]]) -> SaveResult:
         typed = {name: form[name][0] for name in ("display_name", "log_max_mb")
                  if form.get(name)}
         saved_cfg = self.store.load_config(instance)
         try:
-            cfg = instance.adapter.apply_form(deepcopy(saved_cfg), form)
+            cfg = acevo.apply_form(deepcopy(saved_cfg), form)
         except ValueError as exc:  # a number field that is not a number
             return SaveResult(saved_cfg, [f"Invalid value: {exc}"],
                               instance_form=typed)
@@ -256,28 +252,27 @@ class InstanceService:
         self.store.save_meta(instance)
 
         try:
-            reason = self.docker.needs_recreate(instance, cfg)
+            reason = self.docker.needs_recreate(instance)
         except DockerError:
             reason = None
         return SaveResult(cfg, notice=RECREATE_NOTICE.format(reason) if reason else None)
 
     def preview(self, instance: Instance) -> str:
-        return instance.adapter.preview(self.store.load_config(instance),
-                                        self.store.game_dir(instance))
+        return acevo.preview(self.store.load_config(instance),
+                             self.store.game_dir(instance))
 
     # -- lifecycle -----------------------------------------------------------
 
-    def create(self, name: str, game: str, steam_library: str | None) -> Instance:
-        return self.store.create(name=name, game=game,
-                                 steam_library=steam_library or None)
+    def create(self, name: str, steam_library: str | None) -> Instance:
+        return self.store.create(name=name, steam_library=steam_library or None)
 
     def start(self, instance: Instance) -> None:
-        cfg = self._checked_config(instance)
-        self.docker.start(instance, cfg)  # creates, or recreates if it drifted
+        self._prepare_start(instance)
+        self.docker.start(instance)  # creates, or recreates if it drifted
 
     def restart(self, instance: Instance) -> None:
-        cfg = self._checked_config(instance)
-        self.docker.restart(instance, cfg)
+        self._prepare_start(instance)
+        self.docker.restart(instance)
 
     def stop(self, instance: Instance) -> None:
         self.docker.stop(instance)
@@ -290,8 +285,8 @@ class InstanceService:
             pass  # a missing container or daemon must not block removing the instance
         self.store.delete(instance)
 
-    def _checked_config(self, instance: Instance) -> dict:
-        """The saved config, refused if it would not run, with its mods in place.
+    def _prepare_start(self, instance: Instance) -> None:
+        """Refuse a saved config that would not run, and put its mods in place.
 
         Mods are re-materialised on every start as well as on save: a package may
         have been uploaded or deleted since this config was last written.
@@ -300,10 +295,8 @@ class InstanceService:
         if errors := self.preflight(instance, cfg):
             raise PreflightError(errors)
         self.store.sync_mods(instance, cfg)
-        return cfg
 
     def _catalog(self, instance: Instance, installed: bool) -> dict:
         if not installed:
             return {"cars": [], "events": {}}
-        return instance.adapter.catalog(self.store.game_dir(instance),
-                                        self.settings.mods_dir)
+        return acevo.catalog(self.store.game_dir(instance), self.settings.mods_dir)

@@ -21,15 +21,6 @@
   </div>
 
   <div class="field">
-    <label for="game">Game</label>
-    <select id="game" name="game">
-      {% for key, adapter in games.items() %}
-        <option value="{{ key }}" {% if key == default_game %}selected{% endif %}>{{ adapter.display_name }}</option>
-      {% endfor %}
-    </select>
-  </div>
-
-  <div class="field">
     <label for="steam_library">Steam library <span class="muted">(optional)</span></label>
     <input id="steam_library" name="steam_library" placeholder="{{ library }}">
     <p class="hint">Leave blank to use the default library. An override must live under

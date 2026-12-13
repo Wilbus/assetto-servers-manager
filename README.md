@@ -1,9 +1,8 @@
-# Steam Game Server Host
+# AC EVO Server Manager
 
-A self-hosted control plane for Windows-only Steam dedicated servers running under
-Wine. A password-protected web GUI creates, edits, starts, stops and removes
-servers; each server runs in its own container. Assetto Corsa EVO is the first game
-supported.
+A self-hosted control plane for Assetto Corsa EVO dedicated servers, which are
+Windows-only and run here under Wine. A password-protected web GUI creates, edits,
+starts, stops and removes servers; each server runs in its own container.
 
 Working on the code? See [CLAUDE.md](CLAUDE.md) for development notes.
 
@@ -23,8 +22,9 @@ acevo-manager  (the only long-running service)
   crashing the manager does not disturb running servers, and the GUI picks them
   straight back up.
 * A config edit applies with **Save**, then **Restart**. When a change needs a new
-  container (ports or mounts changed), Restart recreates it, and the edit page says
-  so beforehand.
+  container (the log size limit changed, the server image was rebuilt, or an older
+  container lacks the mods folder or host networking), Restart recreates it, and the
+  edit page says so beforehand.
 
 ## Setup
 
@@ -47,7 +47,7 @@ wherever you have room, not inside this repo. A library is self-contained:
 <library>/
 ├── steamcmd/                              downloaded on first use
 ├── steamcmd-home/                         sentry file — Steam Guard asked once
-└── steamapps/common/<game>/                the game itself
+└── steamapps/common/Assetto Corsa EVO Dedicated Server/
 ```
 
 Pointing it at an empty directory is a supported cold start. It is mounted
@@ -218,13 +218,13 @@ your router does not forward will never stay up.
 
 ### No port remapping
 
-Ports are published **1:1** (`-p 9700:9700/udp`, never `-p 9701:9700/udp`). The
-server advertises the port it was configured with, so a remapped container fails
-the backend's UDP probe for exactly the reason above, even though the port is open.
+Server containers use the host's network, so each server binds its configured ports
+directly: forward exactly those. Nothing is published through Docker, because its
+NAT fails the same UDP probe even when the port is open.
 
-The manager rejects a config whose ports collide with another instance, but it
-cannot see ports held by unrelated processes on the host; those surface as a Docker
-"port is already allocated" error on start.
+The manager rejects a config whose ports collide with another instance or with a
+port another container publishes. It cannot see ports held by other processes on
+the host, so a server that collides with one fails to bind: check its log.
 
 ## Debugging a crash
 

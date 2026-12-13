@@ -9,7 +9,6 @@ from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 
 from ..auth import requires_auth
 from ..docker_ctl import DockerError
-from ..games import DEFAULT_GAME, all_adapters, get_adapter
 from ..instances import Instance, InstanceError
 from ..services.instances import PreflightError
 from ..web import InstanceDep, Svc, Toast, is_htmx, redirect, render
@@ -18,8 +17,8 @@ router = APIRouter(dependencies=[Depends(requires_auth)])
 
 
 def _multi(items) -> dict[str, list[str]]:
-    """A form or query string as name -> every value, which is what the adapters
-    read (a car table submits one `cars` value per ticked box)."""
+    """A form or query string as name -> every value, which is what apply_form
+    reads (a car table submits one `cars` value per ticked box)."""
     form: dict[str, list[str]] = {}
     for key, value in items:
         if isinstance(value, str):  # skip file uploads
@@ -63,8 +62,7 @@ def players(request: Request, instance: InstanceDep, services: Svc):
 
 
 def _new_page(request: Request, services: Svc, error: str | None = None):
-    return render(request, "new.html", games=all_adapters(),
-                  default_game=DEFAULT_GAME, error=error,
+    return render(request, "new.html", error=error,
                   library=services.settings.host_library_dir)
 
 
@@ -75,12 +73,11 @@ def new_form(request: Request, services: Svc):
 
 @router.post("/instances/new")
 def create_instance(request: Request, services: Svc, name: str = Form(...),
-                    game: str = Form(DEFAULT_GAME), steam_library: str = Form("")):
+                    steam_library: str = Form("")):
     try:
-        adapter = get_adapter(game)
-        instance = services.instances.create(name, adapter.key, steam_library.strip())
-    except (KeyError, InstanceError) as exc:
-        return _new_page(request, services, error=str(exc).strip("'\""))
+        instance = services.instances.create(name, steam_library.strip())
+    except InstanceError as exc:
+        return _new_page(request, services, error=str(exc))
     return redirect(request, f"/instances/{instance.id}/edit",
                     Toast(f"Created {instance.name}. Pick a track and cars, then "
                           "save."))

@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 from app.config import Settings
-from app.games import get_adapter, resolve_game_dir
+from app.games import acevo
 
 TESTS = Path(__file__).resolve().parent
 FIXTURES = TESTS / "fixtures"
@@ -22,7 +22,7 @@ def make_settings(root: Path, **overrides) -> Settings:
     """Settings for a throwaway data dir, with the fixture game "installed" in a
     library under it (a symlink, so nothing is copied)."""
     library = root / "library"
-    game_dir = resolve_game_dir(library, get_adapter("acevo"))
+    game_dir = acevo.game_dir_in(library)
     game_dir.parent.mkdir(parents=True, exist_ok=True)
     if not game_dir.exists():
         game_dir.symlink_to(FIXTURE_GAME, target_is_directory=True)
@@ -32,7 +32,7 @@ def make_settings(root: Path, **overrides) -> Settings:
         host_data_dir=str(root / "data"), host_library_dir=str(library),
         admin_password=PASSWORD, session_secret="test-secret-not-random",
         session_max_age=3600, steam_user="", steam_pass="",
-        server_image="", container_prefix="acevo", server_uid=os.getuid(),
+        server_image="acevo-server:latest", container_prefix="acevo", server_uid=os.getuid(),
         game_host="127.0.0.1",
     )
     values.update(overrides)
@@ -81,7 +81,7 @@ def parse_sse(lines) -> list[tuple[str, str | None]]:
     return frames
 
 
-def edit_form(adapter, track_event: dict, **overrides) -> dict:
+def edit_form(track_event: dict, **overrides) -> dict:
     """A complete, valid practice-mode edit form, as the browser would post it."""
     form = {
         "cars_present": "1",
@@ -97,7 +97,7 @@ def edit_form(adapter, track_event: dict, **overrides) -> dict:
         "Event.SelectedWeatherTypeValue": "GameModeSelectionWeatherType_SCATTERED_CLOUDS",
         "Event.SelectedWeatherBehaviorValue": "GameModeSelectionWeatherBehaviour_STATIC",
         "Event.SelectedInitialGripValue": "InitialGrip_GREEN",
-        "Event.SelectedTrackValue": adapter.track_value(track_event),
+        "Event.SelectedTrackValue": acevo.track_value(track_event),
         "Sessions.PracticeSession.Length": "21600",
         "Sessions.PracticeSession.Hour": "10",
         "Sessions.PracticeSession.Minute": "0",

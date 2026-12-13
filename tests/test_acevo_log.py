@@ -73,16 +73,15 @@ def test_names_with_spaces_and_ids() -> None:
     roster = AcEvoRoster()
     feed_until(roster, fixture_lines(), "03:22:30")
     mid = roster.drivers()[1]
-    assert (mid.player_id, mid.name) == (MID, "mid night")
+    assert (mid.steam_id, mid.name) == (MID, "mid night")
     assert mid.joined == at("03:22:19.256")
-    assert mid.profile_url == f"https://steamcommunity.com/profiles/{MID}"
 
 
 def test_a_respawn_is_not_a_leave() -> None:
     # At 03:30:27 Ava's car is destroyed "By ID" and she gets a new one at once.
     roster = AcEvoRoster()
     feed_until(roster, fixture_lines(), "03:31:00")
-    drivers = {d.player_id: d for d in roster.drivers()}
+    drivers = {d.steam_id: d for d in roster.drivers()}
     assert set(drivers) == {AVA, SAM}
     # Still connected since her first join, not since the respawn.
     assert drivers[AVA].joined == at("03:19:04.773")
@@ -91,7 +90,7 @@ def test_a_respawn_is_not_a_leave() -> None:
 def test_a_reconnect_restarts_the_connected_time() -> None:
     roster = AcEvoRoster()
     feed_until(roster, fixture_lines(), "03:38:30")  # left 03:35, back 03:37
-    ava = next(d for d in roster.drivers() if d.player_id == AVA)
+    ava = next(d for d in roster.drivers() if d.steam_id == AVA)
     assert ava.joined == at("03:37:04.058")
     # Join order: Sam stayed, Ava came back after him.
     assert names(roster) == ["Sam Drift", "Ava Racer"]
