@@ -7,8 +7,16 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
+from docker.errors import APIError
+from requests.exceptions import ReadTimeout
 
-from app.docker_ctl import MODS_BIND, DockerController, _parse_docker_time, log_config
+from app.docker_ctl import (
+    MODS_BIND,
+    DockerController,
+    DockerError,
+    _parse_docker_time,
+    log_config,
+)
 from app.instances import Instance
 from fakes import StubDockerClient
 
@@ -130,3 +138,23 @@ def test_status_carries_the_start_time(settings) -> None:
     controller.find = lambda _instance: box
     assert controller.status(instance()).started_at == datetime(
         2026, 12, 12, 8, 2, 35, 382489, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize("action", ["stop", "remove"])
+@pytest.mark.parametrize("error", [APIError("removal already in progress"),
+                                   ReadTimeout("read timed out")])
+def test_a_failed_recreate_is_a_docker_error(services, new_instance, action,
+                                             error) -> None:
+    """Not a raw exception, which would reach the user as a 500."""
+    inst = new_instance()
+
+    def fail(**_kwargs):
+        raise error
+
+    old = SimpleNamespace(status="running", stop=lambda **_: None,
+                          remove=lambda **_: None)
+    setattr(old, action, fail)
+    controller = DockerController(services.settings, services.store)
+    controller.find = lambda _instance: old
+    with pytest.raises(DockerError, match=str(error)):
+        controller.create(inst, recreate=True)

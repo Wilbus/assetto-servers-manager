@@ -93,18 +93,18 @@ every 5s [document.visibilityState === 'visible' && !document.querySelector('.ht
 
 {# One racing session's row in the sessions table. Inactive sessions are kept in
    the file but not sent to the server, so their inputs are disabled. #}
-{% macro session_row(key, s, active) -%}
+{% macro session_row(key, s, active, limits) -%}
 {% set off = "" if active else "disabled" %}
 <tr class="{{ '' if active else 'inactive' }}" data-session="{{ key }}">
   <th scope="row">{{ s.get("Name", key) }}</th>
-  {% for name, default, extra in [("Length", 0, ""), ("Duration", 0, ""),
-                                  ("Hour", 12, 'min="0" max="23"'),
-                                  ("Minute", 0, 'min="0" max="59"'),
-                                  ("TimeMultiplier", 1, 'min="0"'),
-                                  ("MaxWaitToBox", 10, ""),
-                                  ("OvertimeWaitingNextSession", 10, "")] %}
+  {% for name, default in [("Length", 0), ("Duration", 0), ("Hour", 12),
+                           ("Minute", 0), ("TimeMultiplier", 1), ("MaxWaitToBox", 10),
+                           ("OvertimeWaitingNextSession", 10)] %}
+    {% set low, high = limits.get(name, (none, none)) %}
     <td><input type="number" name="Sessions.{{ key }}.{{ name }}"
-               value="{{ s.get(name, default) }}" {{ extra|safe }} {{ off }}></td>
+               value="{{ s.get(name, default) }}" {{ off }}
+               {% if low is not none %}min="{{ low }}"{% endif %}
+               {% if high is not none %}max="{{ high }}"{% endif %}></td>
   {% endfor %}
   <td><input type="checkbox" name="Sessions.{{ key }}.forceTimeDuration"
              {% if s.get('forceTimeDuration', True) %}checked{% endif %} {{ off }}></td>

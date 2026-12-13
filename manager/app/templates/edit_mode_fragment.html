@@ -65,7 +65,7 @@
         </thead>
         <tbody>
           {% for key in session_keys %}
-            {{ session_row(key, get(cfg, "Sessions." ~ key, {}) or {}, key in emitted_sessions) }}
+            {{ session_row(key, get(cfg, "Sessions." ~ key, {}) or {}, key in emitted_sessions, session_limits) }}
           {% endfor %}
         </tbody>
       </table>

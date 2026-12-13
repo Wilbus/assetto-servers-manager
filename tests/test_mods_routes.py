@@ -216,3 +216,15 @@ def test_deleting_a_selected_mod_blocks_the_server_until_deselected(
     r = client.post(f"/instances/{instance.id}/edit", data=form)
     assert "Saved." in r.text and "not in the mods folder" not in r.text
     assert not list(services.store.mods_dir_for(instance.id).iterdir())
+
+
+def test_a_package_is_in_use_even_if_another_server_shares_the_name(
+        client, services, instance, form) -> None:
+    upload(client, "Smoke Car.zip", smoke_zip())
+    client.post(f"/instances/{instance.id}/edit",
+                data=dict(form, cars=["smoke_car_1"], **{"mod.smoke_car_1": "1"}))
+    saved = services.store.get(instance.id)
+    services.store.create(name=saved.name)  # listed later, selects no mod
+
+    [package] = services.mods.packages()
+    assert package["used_by"] == [saved.name]

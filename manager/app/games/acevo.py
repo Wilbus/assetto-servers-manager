@@ -9,6 +9,7 @@ against launcher-produced output (tests/test_acevo_args.py).
 
 from __future__ import annotations
 
+import http.client
 import json
 import urllib.request
 from dataclasses import dataclass
@@ -18,7 +19,7 @@ from pathlib import Path
 import acevo_args
 
 from ..mods import iter_packages
-from ..util.dotpath import set_path
+from ..util.dotpath import get_path, set_path
 from . import kspkg
 from .acevo_log import CAR_LOG_LEVELS
 
@@ -153,6 +154,8 @@ EVENTS_FILE = {
 # The racing sessions. FreeroamSession has nothing in common with these and is
 # edited through the "Freeroam" section of FIELDS instead.
 SESSION_KEYS = ["PracticeSession", "QualifyingSession", "WarmupSession", "RaceSession"]
+# (lowest, highest) for the numbers in the sessions table that have limits.
+SESSION_LIMITS = {"Hour": (0, 23), "Minute": (0, 59), "TimeMultiplier": (0, None)}
 
 # Scalar fields for the edit form, in display order.
 FIELDS: list[Field] = [
@@ -595,11 +598,12 @@ def _apply_cars(cfg: dict, form: dict[str, list[str]]) -> None:
 def ports(cfg: dict) -> list[PortSpec]:
     """Ports this config makes the server bind, for conflict checks."""
     server = cfg.get("Server", {})
-    specs = [
-        PortSpec(int(server.get("TcpPort", 0)), "tcp"),
-        PortSpec(int(server.get("UdpPort", 0)), "udp"),
-        PortSpec(int(server.get("HttpPort", 0)), "tcp"),
-    ]
+    specs = []
+    for key, protocol in (("TcpPort", "tcp"), ("UdpPort", "udp"), ("HttpPort", "tcp")):
+        try:
+            specs.append(PortSpec(int(server.get(key) or 0), protocol))
+        except (TypeError, ValueError, OverflowError):
+            continue  # validate() says so
     # TCP and UDP commonly share a number; dedupe on port+protocol.
     seen, unique = set(), []
     for spec in specs:
@@ -619,16 +623,15 @@ def validate(cfg: dict, game_dir: Path | None,
     if not str(server.get("ServerName", "")).strip():
         errors.append("Server name must not be empty")
 
-    for label in ("TcpPort", "UdpPort", "HttpPort"):
-        try:
-            port = int(server.get(label, 0))
-        except (TypeError, ValueError):
-            errors.append(f"{label} must be a number")
-            continue
-        if not 1024 <= port <= 65535:
-            errors.append(f"{label} must be between 1024 and 65535")
-
     game_type = event.get("SelectedSessionTypeValue")
+    errors += _number_errors(cfg, game_type)
+
+    # Both are TCP listeners: the server logs "Could not bind TCP listener socket"
+    # and stays up without it.
+    http_port = server.get("HttpPort")
+    if http_port is not None and str(http_port) == str(server.get("TcpPort")):
+        errors.append("HttpPort and TcpPort must be different")
+
     if game_type not in dict(GAME_TYPES):
         errors.append(f"Unsupported game mode {game_type!r}")
 
@@ -684,7 +687,7 @@ def validate(cfg: dict, game_dir: Path | None,
                     f"Track {track.split('|')[0]!r} is not in this build's "
                     f"{EVENTS_FILE[game_type]}")
             cap = _pit_slots(game_dir, game_type, track)
-            if cap and int(server.get("MaxPlayers", 0)) > cap:
+            if cap and (max_players(cfg) or 0) > cap:
                 errors.append(
                     f"Max players {server.get('MaxPlayers')} exceeds this "
                     f"track's {cap} pit slots")
@@ -695,6 +698,42 @@ def validate(cfg: dict, game_dir: Path | None,
     except Exception as exc:  # noqa: BLE001 - any failure is a config problem
         errors.append(f"Could not build launch arguments: {exc}")
 
+    return errors
+
+
+def _number_errors(cfg: dict, game_type: str) -> list[str]:
+    """Every number is one, and within its limits. The form's min and max only
+    bind a browser. Fields the game mode does not send are left alone."""
+    checks = []  # (name, value, lowest, highest)
+    for field in FIELDS:
+        if field.kind != "int" or (field.section == "Freeroam"
+                                   and game_type != FREEROAM):
+            continue
+        value = get_path(cfg, field.path)
+        if field.path.endswith("Port"):  # required, and named as in the file
+            checks.append((field.path.rpartition(".")[2], value,
+                           field.minimum, field.maximum))
+        elif value is not None:
+            checks.append((field.label, value, field.minimum, field.maximum))
+    for key in acevo_args.GAME_TYPE_SESSIONS.get(game_type, []):
+        if key in SESSION_KEYS:
+            for name, (low, high) in SESSION_LIMITS.items():
+                value = get_path(cfg, f"Sessions.{key}.{name}")
+                if value is not None:
+                    checks.append((f"{key} {name}", value, low, high))
+
+    errors = []
+    for name, value, low, high in checks:
+        try:
+            number = int(value)
+        except (TypeError, ValueError, OverflowError):
+            errors.append(f"{name} must be a number")
+            continue
+        if high is None:
+            if low is not None and number < low:
+                errors.append(f"{name} must be at least {low}")
+        elif not low <= number <= high:
+            errors.append(f"{name} must be between {low} and {high}")
     return errors
 
 
@@ -727,7 +766,7 @@ def max_players(cfg: dict) -> int | None:
     """The configured player cap, or None when the config does not say."""
     try:
         return int(cfg.get("Server", {}).get("MaxPlayers")) or None
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -743,7 +782,7 @@ def query_players(host: str, cfg: dict, timeout: float = 1.0) -> int | None:
         with _STATUS_OPENER.open(f"http://{host}:{port}/",
                                  timeout=timeout) as response:
             doc = json.loads(response.read(_STATUS_MAX_BYTES))
-    except (OSError, ValueError):
+    except (OSError, ValueError, http.client.HTTPException):
         return None  # starting up, crashed, or not this game on that port
     clients = doc.get("clients") if isinstance(doc, dict) else None
     if isinstance(clients, bool) or not isinstance(clients, int) or clients < 0:
@@ -795,6 +834,7 @@ def edit_context(cfg: dict, content: dict) -> dict:
                          for path, channel in LOG_FIELDS.items()},
         "track_value": track_value,
         "session_keys": SESSION_KEYS,
+        "session_limits": SESSION_LIMITS,
         "sections": ["Server", "Event"] + (["Freeroam"] if freeroam else []),
         "freeroam": freeroam,
         "spawns": current.get("spawns", []),

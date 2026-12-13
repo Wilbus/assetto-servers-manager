@@ -7,6 +7,7 @@ lives in this module so it is decided the same way everywhere.
 
 from __future__ import annotations
 
+from contextlib import suppress
 from copy import deepcopy
 from dataclasses import dataclass, field
 
@@ -117,29 +118,29 @@ class InstanceService:
         except DockerError as exc:
             statuses, docker_error = None, str(exc)
 
-        loaded: list[tuple[Instance, dict, Status | None]] = []
+        loaded: list[tuple[Instance, dict, Status | None, str | None]] = []
         for instance in instances:
             try:
-                cfg = self.store.load_config(instance)
-            except InstanceError:
-                cfg = {}
+                cfg, problem = self.store.load_config(instance), None
+            except InstanceError as exc:
+                cfg, problem = {}, str(exc)
             status = (None if statuses is None else
                       statuses.get(self.docker.container_name(instance), MISSING))
-            loaded.append((instance, cfg, status))
+            loaded.append((instance, cfg, status, problem))
 
         counts = self.players.counts(
-            (instance, cfg) for instance, cfg, status in loaded
+            (instance, cfg) for instance, cfg, status, _ in loaded
             if cfg and status is not None and status.running)
 
         return [InstanceRow(
             instance=instance,
             status=status,
-            error=docker_error,
+            error=docker_error or problem,
             summary=acevo.summary(cfg) if cfg else {},
             ports=acevo.ports(cfg) if cfg else [],
             players=counts.get(instance.id),
             max_players=acevo.max_players(cfg) if cfg else None,
-        ) for instance, cfg, status in loaded]
+        ) for instance, cfg, status, problem in loaded]
 
     def row(self, instance: Instance) -> InstanceRow:
         return self.rows([instance])[0]
@@ -278,12 +279,22 @@ class InstanceService:
         self.docker.stop(instance)
 
     def delete(self, instance: Instance) -> None:
+        """Remove the container, then the config. A container that will not go
+        keeps the server listed: without its directory nothing would show it."""
+        with suppress(DockerError):
+            self.docker.stop(instance)  # gracefully if it can; remove() forces it
         try:
-            self.docker.stop(instance)
             self.docker.remove(instance)
         except DockerError:
-            pass  # a missing container or daemon must not block removing the instance
+            if self._has_container(instance):
+                raise
         self.store.delete(instance)
+
+    def _has_container(self, instance: Instance) -> bool:
+        try:
+            return self.docker.status(instance).exists
+        except DockerError:
+            return False  # an unreachable daemon must not block removing a server
 
     def _prepare_start(self, instance: Instance) -> None:
         """Refuse a saved config that would not run, and put its mods in place.

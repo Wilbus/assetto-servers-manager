@@ -50,13 +50,13 @@ class ModService:
         Usage is derived rather than stored: a package is in play for an instance
         when that instance has selected one of its cars.
         """
-        selections: dict[str, set[str]] = {}
+        selections: list[tuple[str, set[str]]] = []  # names can repeat
         for instance in self.store.list():
             try:
                 cfg = self.store.load_config(instance)
             except InstanceError:
                 continue
-            selections[instance.name] = acevo.selected_cars(cfg)
+            selections.append((instance.name, acevo.selected_cars(cfg)))
 
         packages = []
         for package in mods.iter_packages(self.settings.mods_dir):
@@ -70,7 +70,7 @@ class ModService:
                 "cars": cars,
                 "files": len(package.files),
                 "size": package.size,
-                "used_by": sorted(n for n, sel in selections.items() if names & sel),
+                "used_by": sorted(n for n, sel in selections if names & sel),
                 "generated": record.get("generated", False),
                 "warnings": record.get("warnings", []),
                 "brand": record.get("brand"),

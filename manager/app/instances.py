@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import logging
 import re
 import shutil
+import threading
 import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -20,6 +22,8 @@ from .config import Settings
 from .games import acevo
 from .mods import iter_packages
 from .util.fs import chown_paths, link_or_copy, write_atomic
+
+log = logging.getLogger(__name__)
 
 META_FILENAME = "instance.json"
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,38}[a-z0-9]$")
@@ -64,6 +68,19 @@ class InstanceNotFound(InstanceError):
     """No instance has that id (a stale link, or one deleted in another tab)."""
 
 
+def _read_object(path: Path) -> dict:
+    """The JSON object in one of an instance's files. These get edited by hand, so
+    a broken one is an InstanceError that names it, not a crash."""
+    name = f"{path.parent.name}/{path.name}"
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        raise InstanceError(f"Cannot read {name}: {exc}") from exc
+    if not isinstance(doc, dict):
+        raise InstanceError(f"Cannot read {name}: it is not a JSON object")
+    return doc
+
+
 @dataclass
 class Instance:
     id: str
@@ -99,6 +116,8 @@ class InstanceStore:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self.root = settings.instances_dir
+        self._unreadable: set[str] = set()  # already warned about
+        self._mods_lock = threading.Lock()
 
     # -- reading -------------------------------------------------------------
 
@@ -113,8 +132,14 @@ class InstanceStore:
             if (entry / META_FILENAME).is_file():
                 try:
                     found.append(self.get(entry.name))
-                except InstanceError:
-                    continue  # a half-written directory should not break the list
+                except InstanceError as exc:
+                    # A broken directory should not break the list. Said once:
+                    # this runs on every status poll.
+                    if entry.name not in self._unreadable:
+                        self._unreadable.add(entry.name)
+                        log.warning("leaving out a server: %s", exc)
+                else:
+                    self._unreadable.discard(entry.name)
         return found
 
     def get(self, instance_id: str) -> Instance:
@@ -123,7 +148,7 @@ class InstanceStore:
         path = self.dir_for(instance_id) / META_FILENAME
         if not LOOKUP_RE.match(instance_id) or not path.is_file():
             raise InstanceNotFound(f"No such instance: {instance_id}")
-        meta = json.loads(path.read_text())
+        meta = _read_object(path)
         # Dropped rather than carried in `meta`: every server is AC EVO on the
         # host network now, so the next save_meta leaves these out.
         known = {f.name for f in dataclasses.fields(Instance)} - {"meta"}
@@ -142,7 +167,12 @@ class InstanceStore:
         path = self.dir_for(instance.id) / acevo.CONFIG_FILENAME
         if not path.is_file():
             raise InstanceError(f"{instance.id} has no {path.name}")
-        return json.loads(path.read_text(encoding="utf-8-sig"))
+        cfg = _read_object(path)
+        for section in ("Server", "Event", "Sessions"):
+            if not isinstance(cfg.get(section, {}), dict):
+                raise InstanceError(
+                    f"Cannot read {instance.id}/{path.name}: {section} is not an object")
+        return cfg
 
     def save_config(self, instance: Instance, cfg: dict) -> None:
         # Mods first: sync_mods refuses some configs, and a caller told "not saved"
@@ -171,7 +201,13 @@ class InstanceStore:
 
         Rebuilt from scratch rather than patched: deselecting a car has to actually
         remove the content, and a half-updated directory is worse than a slow one.
+        One at a time, since a rebuild shares its staging directory and a mod
+        upload can arrive while a server is being started.
         """
+        with self._mods_lock:
+            self._rebuild_mods(instance, cfg)
+
+    def _rebuild_mods(self, instance: Instance, cfg: dict) -> None:
         selected = acevo.selected_cars(cfg)
 
         target = self.mods_dir_for(instance.id)

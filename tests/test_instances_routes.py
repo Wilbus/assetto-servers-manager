@@ -8,6 +8,8 @@ and a stub game server, so it needs neither the real game nor a daemon.
 from __future__ import annotations
 
 import json
+import socket
+import threading
 
 import pytest
 
@@ -323,6 +325,10 @@ def test_the_edit_page_shows_the_level_the_server_runs_at(
     ({"Server.TcpPort": "80"}, "between 1024 and 65535"),
     ({"Server.MaxPlayers": "99"}, "pit slots"),
     ({"Server.MaxPlayers": "lots"}, "Invalid value"),
+    ({"Server.MaxPlayers": "0"}, "Max players must be at least 1"),
+    ({"Server.HttpPort": "9750"}, "HttpPort and TcpPort must be different"),
+    ({"Sessions.PracticeSession.Hour": "99"},
+     "PracticeSession Hour must be between 0 and 23"),
 ])
 def test_invalid_saves_are_rejected_and_not_persisted(
         client, services, created, form, overrides, message) -> None:
@@ -666,3 +672,105 @@ def test_saving_in_one_mode_keeps_another_modes_timed_race(client, services,
            if k != "Sessions.RaceSession.forceTimeDuration"}
     client.post(f"/instances/{created.id}/edit", data=off)  # shown and unticked
     assert race_timed() is False
+
+
+# -- broken files and odd answers ----------------------------------------------- #
+
+
+def test_a_port_that_does_not_speak_http_has_no_count() -> None:
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        def answer() -> None:
+            connection, _ = listener.accept()
+            with connection:
+                connection.recv(1024)
+                connection.sendall(b"\x00\x01garbage\r\n")
+
+        thread = threading.Thread(target=answer, daemon=True)
+        thread.start()
+        cfg = {"Server": {"HttpPort": listener.getsockname()[1]}}
+        assert acevo.query_players("127.0.0.1", cfg, timeout=2) is None
+        thread.join(timeout=2)
+
+
+@pytest.mark.parametrize("filename, content", [
+    ("server_launcher.json", '{"Server": {},}'),
+    ("server_launcher.json", "[]"),
+    ("server_launcher.json", '{"Server": null}'),
+    ("instance.json", '{"name": "x",}'),
+    ("instance.json", "null"),
+])
+def test_one_broken_file_leaves_the_other_servers_working(
+        client, services, new_instance, filename, content) -> None:
+    good = new_instance("Good", port=9700)
+    bad = new_instance("Bad", port=9800)
+    (services.store.dir_for(bad.id) / filename).write_text(content)
+
+    assert client.get("/").status_code == 200
+    assert client.get("/instances/status").status_code == 200
+    assert services.instances.preflight(good, services.store.load_config(good)) == []
+    # Opening the broken one says which file, rather than failing with a 500.
+    r = client.get(f"/instances/{bad.id}/edit")
+    assert r.status_code == 400 and filename in r.text
+
+
+@pytest.mark.parametrize("value", [None, "", "http"])
+def test_a_port_that_is_not_a_number_is_reported(
+        client, services, new_instance, value) -> None:
+    good = new_instance("Good", port=9700)
+    bad = new_instance("Bad", port=9800)
+    cfg = services.store.load_config(bad)
+    cfg["Server"]["HttpPort"] = value
+    services.store.save_config(bad, cfg)
+
+    assert client.get("/").status_code == 200
+    assert services.instances.preflight(good, services.store.load_config(good)) == []
+    page = client.get(f"/instances/{bad.id}/edit")
+    assert page.status_code == 200 and "HttpPort must be a number" in page.text
+
+
+@pytest.mark.parametrize("path, value, message", [
+    ("MaxPlayers", None, None),           # not said: nothing to check
+    ("MaxPlayers", "many", "Max players must be a number"),
+    ("MaxPlayers", -1, "Max players must be at least 1"),
+])
+def test_max_players_is_checked_in_the_file_too(
+        services, new_instance, path, value, message) -> None:
+    instance = new_instance()
+    cfg = services.store.load_config(instance)
+    cfg["Server"][path] = value
+    errors = services.instances.preflight(instance, cfg)
+    assert (message in errors) if message else not errors
+
+
+def test_freeroam_limits_only_apply_in_freeroam(services, new_instance) -> None:
+    instance = new_instance()
+    cfg = services.store.load_config(instance)
+    cfg["Sessions"]["FreeroamSession"]["Hour"] = 99
+    message = "Start hour must be between 0 and 23"
+    assert message not in acevo.validate(cfg, None)
+    cfg["Event"]["SelectedSessionTypeValue"] = acevo.FREEROAM
+    assert message in acevo.validate(cfg, None)
+
+
+# -- deleting ------------------------------------------------------------------- #
+
+
+def test_delete_keeps_a_server_whose_container_will_not_go(
+        client, services, docker, new_instance) -> None:
+    instance = new_instance()
+    docker.set_state(instance, "running")
+    docker.fail_next["remove"] = "removal already in progress"
+    r = client.post(f"/instances/{instance.id}/delete", headers=HX)
+    assert r.status_code == 400 and "already in progress" in toasts(r)[0]["message"]
+    assert services.store.dir_for(instance.id).exists()
+
+
+def test_delete_removes_the_container_even_if_stopping_failed(
+        client, services, docker, new_instance) -> None:
+    instance = new_instance()
+    docker.set_state(instance, "running")
+    docker.fail_next["stop"] = "stop timed out"
+    r = client.post(f"/instances/{instance.id}/delete", headers=HX)
+    assert r.status_code == 200
+    assert ("remove", instance.id) in docker.calls
+    assert not services.store.dir_for(instance.id).exists()

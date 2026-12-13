@@ -19,6 +19,7 @@ from datetime import datetime
 import docker
 from docker.errors import APIError, ImageNotFound, NotFound
 from docker.types import LogConfig
+from requests.exceptions import RequestException
 
 from .config import Settings
 from .games import acevo
@@ -46,6 +47,9 @@ def log_config(instance: Instance) -> dict[str, str]:
     per_file = math.ceil(instance.log_max_mb / LOG_FILES)
     return {"max-size": f"{per_file}m", "max-file": str(LOG_FILES)}
 
+
+# What a call to the daemon can raise: its refusal, or the HTTP client giving up.
+DAEMON_ERRORS = (APIError, RequestException)
 
 # `docker ps` summary text, e.g. "Exited (137) 2 hours ago", "Up 5 min (healthy)".
 _EXITED = re.compile(r"Exited \((-?\d+)\)")
@@ -132,7 +136,7 @@ class DockerController:
             return self.client.containers.get(self.container_name(instance))
         except NotFound:
             return None
-        except APIError as exc:
+        except DAEMON_ERRORS as exc:
             raise DockerError(str(exc)) from exc
 
     def status(self, instance: Instance) -> Status:
@@ -158,7 +162,7 @@ class DockerController:
         """
         try:
             containers = self.client.containers.list(all=True, sparse=True)
-        except APIError as exc:
+        except DAEMON_ERRORS as exc:
             raise DockerError(str(exc)) from exc
         found: dict[str, Status] = {}
         for container in containers:
@@ -176,9 +180,14 @@ class DockerController:
             # wants.
             if not recreate and not self._stale(existing, instance):
                 return existing
-            if existing.status == "running":
-                existing.stop(timeout=30)
-            existing.remove(force=True)
+            try:
+                if existing.status == "running":
+                    existing.stop(timeout=30)
+                existing.remove(force=True)
+            except NotFound:
+                pass  # gone already
+            except DAEMON_ERRORS as exc:
+                raise DockerError(_explain(exc)) from exc
 
         host_game_dir = self.store.host_game_dir(instance)
         image = self.settings.server_image
@@ -227,7 +236,7 @@ class DockerController:
             raise DockerError(
                 f"Image {image!r} not found. Build the server images with "
                 "./build.sh, or point SERVER_IMAGE at one that exists.") from None
-        except APIError as exc:
+        except DAEMON_ERRORS as exc:
             raise DockerError(_explain(exc)) from exc
 
     def start(self, instance: Instance) -> None:
@@ -236,7 +245,7 @@ class DockerController:
         container = self.create(instance)
         try:
             container.start()
-        except APIError as exc:
+        except DAEMON_ERRORS as exc:
             raise DockerError(_explain(exc)) from exc
 
     def stop(self, instance: Instance) -> None:
@@ -245,7 +254,9 @@ class DockerController:
             return
         try:
             container.stop(timeout=30)
-        except APIError as exc:
+        except NotFound:
+            return
+        except DAEMON_ERRORS as exc:
             raise DockerError(_explain(exc)) from exc
 
     def restart(self, instance: Instance) -> None:
@@ -262,7 +273,7 @@ class DockerController:
             return
         try:
             container.restart(timeout=30)
-        except APIError as exc:
+        except DAEMON_ERRORS as exc:
             raise DockerError(_explain(exc)) from exc
 
     def remove(self, instance: Instance) -> None:
@@ -271,7 +282,9 @@ class DockerController:
             return
         try:
             container.remove(force=True)
-        except APIError as exc:
+        except NotFound:
+            return
+        except DAEMON_ERRORS as exc:
             raise DockerError(_explain(exc)) from exc
 
     def needs_recreate(self, instance: Instance) -> str | None:
@@ -318,7 +331,7 @@ class DockerController:
         be told (then the image is not a reason to recreate)."""
         try:
             return self.client.images.get(self.settings.server_image).id
-        except (ImageNotFound, APIError, DockerError):
+        except (*DAEMON_ERRORS, DockerError):
             return None
 
     def host_port_conflicts(self, instance: Instance, cfg: dict) -> list[str]:
@@ -336,7 +349,7 @@ class DockerController:
 
         try:
             containers = self.client.containers.list()
-        except APIError:
+        except DAEMON_ERRORS:
             return problems
 
         for container in containers:
@@ -456,7 +469,7 @@ def _parse_docker_time(value: str | None) -> datetime | None:
         return None
 
 
-def _explain(exc: APIError) -> str:
+def _explain(exc: Exception) -> str:
     """Turn the more common Docker failures into something actionable."""
     message = str(exc)
     if "port is already allocated" in message or "address already in use" in message:

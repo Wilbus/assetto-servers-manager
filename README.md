@@ -222,6 +222,8 @@ Server containers use the host's network, so each server binds its configured po
 directly: forward exactly those. Nothing is published through Docker, because its
 NAT fails the same UDP probe even when the port is open.
 
+The HTTP port must differ from the TCP port, since both are TCP listeners.
+
 The manager rejects a config whose ports collide with another instance or with a
 port another container publishes. It cannot see ports held by other processes on
 the host, so a server that collides with one fails to bind: check its log.

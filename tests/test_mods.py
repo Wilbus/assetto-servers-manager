@@ -15,10 +15,11 @@ import json
 import os
 import shutil
 import tempfile
+import threading
 import zipfile
 from pathlib import Path
 
-from app import mods
+from app import instances, mods
 from app.config import Settings
 from app.games import acevo
 from app.instances import InstanceError, InstanceStore
@@ -449,4 +450,44 @@ def test_bare_json_upload_and_delete() -> None:
         pass
     else:
         raise AssertionError("deleting a missing package should have raised")
+    shutil.rmtree(root)
+
+
+def test_two_syncs_of_one_server_take_turns(monkeypatch) -> None:
+    root = Path(tempfile.mkdtemp())
+    store, instance = _store_with_instance(root)
+    _package(store.settings.mods_dir, "pack", [{"name": "car"}], "pack.kspkg")
+    cfg = {"Event": {"Cars": [{"name": "car", "is_selected": True}]}}
+
+    inside, release = threading.Event(), threading.Event()
+    link = instances.link_or_copy
+
+    def slow_first_link(source, target) -> None:
+        if not inside.is_set():
+            inside.set()
+            release.wait(5)
+        link(source, target)
+
+    monkeypatch.setattr(instances, "link_or_copy", slow_first_link)
+    failures = []
+
+    def sync() -> None:
+        try:
+            store.sync_mods(instance, cfg)
+        except Exception as exc:  # noqa: BLE001 - reported by the test
+            failures.append(exc)
+
+    first, second = threading.Thread(target=sync), threading.Thread(target=sync)
+    first.start()
+    assert inside.wait(5)
+    second.start()
+    second.join(0.3)
+    waited = second.is_alive()
+    release.set()
+    first.join(5)
+    second.join(5)
+
+    assert waited and not failures, failures
+    live = sorted(p.name for p in store.mods_dir_for(instance.id).iterdir())
+    assert live == ["pack.json", "pack.kspkg"]
     shutil.rmtree(root)
