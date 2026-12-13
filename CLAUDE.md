@@ -3,6 +3,10 @@
 How the code works and why, for anyone changing it. Setup and day-to-day use are in
 [README.md](README.md); keep this file for internals and that one for users.
 
+The README says what to do and what the user will see. How or why it happens
+(mechanisms, file layouts, flags, measurements) goes here, even when it is new
+behaviour being documented for the first time.
+
 ## Commands
 
 ```bash
@@ -54,6 +58,18 @@ reason beforehand. Recreating clears the container's log.
 The manager creates *sibling* containers on the host daemon, so every bind source it
 declares must be a host path: that is what `HOST_DATA_DIR` and `HOST_LIBRARY_DIR` in
 `docker-compose.yml` are for.
+
+### The Steam library
+
+```
+<library>/
+├── steamcmd/                              downloaded on first use
+├── steamcmd-home/                         sentry file, so Steam Guard is asked once
+└── steamapps/common/Assetto Corsa EVO Dedicated Server/
+```
+
+It is mounted read-write into the manager, which owns installs, and read-only into
+every server container. An empty directory is a supported cold start.
 
 ### Why steamcmd runs under a pty
 
@@ -161,10 +177,31 @@ image: after changing either, rerun `./build.sh` and `docker compose up -d`. Exi
 rebuilt server image is one of `_stale`'s reasons, so each container is recreated,
 and its log cleared.
 
+## Debug settings
+
+The edit page's Debug card is the `Debug` block the manager adds to
+`server_launcher.json`; everything in it is off by default.
+
+| Setting | What it does |
+|---|---|
+| Crash dump for every exception | Passes `-veh_crashdumps` to the server. |
+| Wine debug output | Sets `WINEDEBUG` from `WINE_DEBUG` in `acevo_args.py`: **Errors** is `err+all,fixme-all`, and the last choice adds `+timestamp` and `+seh`. |
+| Keep the full messages log | Turns off the log filter (see [The log size limit](#the-log-size-limit)). |
+
+Dumps go to `Saved Games\ACE-Server\crashdumps` inside the container, so they go
+when it is removed or recreated.
+
 ## Mods internals
 
 The user-facing flow (upload, select, restart) is in the README. Below is how the
 manager finds the car ids and delivers the files.
+
+Every file in a package is delivered, whatever its extension and however deeply the
+archive nested it, so the "copy the inner folder" trap the mod guides warn about
+does not apply. Modded cars are restricted like stock ones: the server advertises
+the selected cars in its listing and enforces them at handshake. A package that an
+instance selects but that has been deleted stops that instance from starting, since
+the alternative is a server advertising content no client can load.
 
 ### Where they end up
 
@@ -174,6 +211,19 @@ packages whose cars the instance selects). Under Wine that path is inside the pr
 which is rebuilt with the container, so the entrypoint symlinks the `/mods` bind
 mount into it after `wineboot`. Binding straight into the prefix does not work:
 Docker would create `/home/wineuser/.wine` as root and break prefix creation.
+
+```
+data/
+├── mods/                       the store: upload target, one dir per package
+│   ├── gt3pack/                gt3pack.json + gt3pack.kspkg
+│   └── driftcar/
+└── instances/my-server/
+    ├── server_launcher.json    selects a gt3pack car
+    └── mods/                   generated: hardlinks to gt3pack only
+```
+
+A server therefore loads only the content it allows, and adding a mod does not slow
+down the other instances.
 
 Which packages an instance gets is derived from its car selection — there is no
 second list to keep in step. Mounts are fixed at create time, so a container created

@@ -277,7 +277,7 @@ def _mod_cars_from(doc) -> list[dict]:
     would hide a car the server is perfectly happy to load.
 
     None of this reaches the server binary, which never parses these files -- see
-    the note on the mods folder in the README. The name is what matters, because it
+    "Mods internals" in CLAUDE.md. The name is what matters, because it
     is what ends up in allowed_cars_list_full and has to match the .kspkg's car.
     """
     if isinstance(doc, list):
