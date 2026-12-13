@@ -138,7 +138,8 @@ your router does not forward will never stay up.
 ### Which ports to forward
 
 Forward exactly the ports in each server's config; they are not remapped. The HTTP
-port must differ from the TCP port.
+port must differ from the TCP port. Changing a port recreates the container, which
+clears its log.
 
 The manager rejects a config whose ports collide with another server or container.
 It cannot see ports held by other programs on the host, so if a server fails to
@@ -171,6 +172,22 @@ caught.
 The manager mounts `/var/run/docker.sock`, which is **root-equivalent on the
 host**. Keep `MANAGER_BIND=127.0.0.1`, or put a reverse proxy with TLS in front.
 Do not expose it to the internet on the strength of the admin password alone.
+
+Game servers cannot reach the host's localhost. They can reach your network, and
+anything on this host that listens on its network address or on all interfaces,
+including the manager if `MANAGER_BIND` is set that way. Their published ports are
+open even if `ufw` blocks them. The game runs as an unprivileged user that cannot
+use `sudo`.
+
+If `MANAGER_BIND` is your LAN address, set `BLOCK_SERVER_CLIENTS=yes` in `.env` and
+run `docker compose up -d` to make the manager refuse game servers. The GUI still
+works from your network, and from this machine at the LAN address, but other
+containers on this machine are refused too.
+
+Leave it off with `MANAGER_BIND=127.0.0.1`: game servers cannot reach that address,
+and the block would lock you out. If you change `MANAGER_BIND` from a LAN address to
+`127.0.0.1`, remove `BLOCK_SERVER_CLIENTS` from `.env` before you run
+`docker compose up -d`.
 
 `data/` holds admin passwords in each instance's config and is gitignored, as is
 `.env`.

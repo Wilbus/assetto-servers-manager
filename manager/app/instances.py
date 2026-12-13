@@ -149,8 +149,8 @@ class InstanceStore:
         if not LOOKUP_RE.match(instance_id) or not path.is_file():
             raise InstanceNotFound(f"No such instance: {instance_id}")
         meta = _read_object(path)
-        # Dropped rather than carried in `meta`: every server is AC EVO on the
-        # host network now, so the next save_meta leaves these out.
+        # Dropped rather than carried in `meta`: every server is AC EVO with its
+        # networking fixed by the manager, so the next save_meta leaves these out.
         known = {f.name for f in dataclasses.fields(Instance)} - {"meta"}
         known |= {"game", "network_mode"}
         return Instance(

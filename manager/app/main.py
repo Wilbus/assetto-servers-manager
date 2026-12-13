@@ -98,6 +98,15 @@ def create_app(settings: Settings | None = None, *,
             response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
         return response
 
+    blocked = services.settings.blocked_client
+    if blocked:
+        # Added last, so it runs first: nothing is served to a blocked client.
+        @app.middleware("http")
+        async def refuse_blocked_client(request: Request, call_next) -> Response:
+            if request.client and request.client.host == blocked:
+                return Response("Forbidden", status_code=403)
+            return await call_next(request)
+
     async def not_found(request: Request, exc: Exception) -> Response:
         return _error(request, exc, 404, "Not found")
 

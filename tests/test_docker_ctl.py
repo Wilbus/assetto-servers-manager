@@ -30,19 +30,33 @@ def json_file(max_size: str, max_file: str = "5", **extra: str) -> dict:
             "Config": {"max-size": max_size, "max-file": max_file, **extra}}
 
 
-def container(logging: dict | None = None, *, network_mode: str = "host",
-              image: str = StubDockerClient.IMAGE, mods: bool = True):
+PORTS = {"9700/tcp": 9700, "9700/udp": 9700, "8081/tcp": 8081}
+SERVER = {"TcpPort": 9700, "UdpPort": 9700, "HttpPort": 8081}
+
+
+def bindings(ports: dict[str, int]) -> dict:
+    return {key: [{"HostIp": "", "HostPort": str(port)}]
+            for key, port in ports.items()}
+
+
+def container(logging: dict | None = None, *, network_mode: str = "bridge",
+              ports: dict[str, int] = PORTS,
+              image: str = StubDockerClient.IMAGE, mods: bool = True,
+              sudo: bool = False):
     """A container as inspect describes it. By default it matches instance()."""
-    host_config = {"NetworkMode": network_mode, "PortBindings": {},
+    host_config = {"NetworkMode": network_mode,
+                   "PortBindings": bindings(ports),
                    "LogConfig": json_file("50m") if logging is None else logging}
     return SimpleNamespace(attrs={
         "HostConfig": host_config, "Image": image,
+        "Config": {"Env": [] if sudo else ["USER_SUDO=no"]},
         "Mounts": [{"Destination": MODS_BIND}] if mods else []})
 
 
 def recreate_reason(settings, box, inst: Instance,
                     image_id: str | None = StubDockerClient.IMAGE) -> str | None:
-    ctl = DockerController(settings, store=None)
+    store = SimpleNamespace(load_config=lambda _instance: {"Server": SERVER})
+    ctl = DockerController(settings, store)
     ctl._client = StubDockerClient(image_id=image_id)
     ctl.find = lambda _instance: box
     return ctl.needs_recreate(inst)
@@ -91,15 +105,19 @@ def test_an_unknown_image_is_no_reason_to_recreate(settings) -> None:
 def test_each_reason_is_named(settings) -> None:
     assert recreate_reason(settings, container(mods=False), instance()) == \
         "it has no mods folder mounted"
-    assert recreate_reason(settings, container(network_mode="bridge"), instance()) == \
-        "it does not use host networking"
+    assert recreate_reason(settings, container(network_mode="host"), instance()) == \
+        "it uses host networking"
+    assert recreate_reason(settings, container(sudo=True), instance()) == \
+        "it lets the game use sudo"
+    old = container(ports={**PORTS, "9700/udp": 9701})
+    assert recreate_reason(settings, old, instance()) == "its ports changed"
 
 
 def test_no_container_needs_no_recreate(settings) -> None:
     assert recreate_reason(settings, None, instance()) is None
 
 
-def test_containers_are_created_on_the_host_network_with_the_log_cap(services, new_instance) -> None:
+def test_containers_are_created_with_published_ports_and_the_log_cap(services, new_instance) -> None:
     inst = new_instance()
     inst.log_max_mb = 12
     client = StubDockerClient()
@@ -109,11 +127,15 @@ def test_containers_are_created_on_the_host_network_with_the_log_cap(services, n
     logging = client.created["log_config"]
     assert logging["Type"] == "json-file"
     assert logging["Config"] == {"max-size": "3m", "max-file": "5"}
-    # The server binds its own ports: nothing is published.
-    assert client.created["network_mode"] == "host"
-    assert "ports" not in client.created
-    assert client.created["environment"] == {
-        "GAME_DIR": services.store.host_game_dir(inst)}
+    # Its own network stack, with the config's ports published one to one.
+    assert "network_mode" not in client.created
+    server = services.store.load_config(inst)["Server"]
+    assert client.created["ports"] == {
+        f"{server['TcpPort']}/tcp": server["TcpPort"],
+        f"{server['UdpPort']}/udp": server["UdpPort"],
+        f"{server['HttpPort']}/tcp": server["HttpPort"]}
+    assert client.created["environment"] == [
+        f"GAME_DIR={services.store.host_game_dir(inst)}", "USER_SUDO=no"]
 
 
 @pytest.mark.parametrize("value, expected", [

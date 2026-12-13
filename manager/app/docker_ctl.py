@@ -23,7 +23,7 @@ from requests.exceptions import RequestException
 
 from .config import Settings
 from .games import acevo
-from .instances import Instance, InstanceStore
+from .instances import Instance, InstanceError, InstanceStore
 from .util.text import visible_line
 
 LABEL_MANAGED = "acevo.managed"
@@ -37,6 +37,10 @@ MODS_BIND = "/mods"
 # whole file when the newest fills, so more files means less lost at a time.
 LOG_FILES = 5
 
+# The base image puts the game's user in the sudo group, with its own name as the
+# password. This is its switch for leaving the user out.
+NO_SUDO = "USER_SUDO=no"
+
 
 def log_config(instance: Instance) -> dict[str, str]:
     """json-file options capping an instance's container log at its log_max_mb.
@@ -46,6 +50,12 @@ def log_config(instance: Instance) -> dict[str, str]:
     """
     per_file = math.ceil(instance.log_max_mb / LOG_FILES)
     return {"max-size": f"{per_file}m", "max-file": str(LOG_FILES)}
+
+
+def published_ports(cfg: dict) -> dict[str, int]:
+    """The config's ports, each published under the same number on the host:
+    the server tells the AC EVO backend the numbers it listens on."""
+    return {spec.key: spec.port for spec in acevo.ports(cfg)}
 
 
 # What a call to the daemon can raise: its refusal, or the HTTP client giving up.
@@ -192,20 +202,20 @@ class DockerController:
         host_game_dir = self.store.host_game_dir(instance)
         image = self.settings.server_image
 
-        # Host networking, not published ports. Going through Docker's NAT
-        # (docker-proxy) breaks the AC EVO backend's UDP reachability probe: the
-        # server registers, the backend cannot reach it by UDP, and it sends a
-        # shutdown command that aborts the process with a crash dump. Verified
-        # both ways -- identical RANKED config fails under -p and succeeds under
-        # --network host. Ports are still 1:1 because the game binds them directly.
+        ports = published_ports(self.store.load_config(instance))
+
         try:
             return self.client.containers.create(
                 image=image,
                 name=self.container_name(instance),
                 detach=True,
                 # The image already defaults the executable and the config path.
-                environment={"GAME_DIR": host_game_dir},
-                network_mode="host",
+                # Not no-new-privileges: under snap Docker with AppArmor, a
+                # container with it cannot execute anything.
+                environment=["GAME_DIR=" + host_game_dir, NO_SUDO],
+                # Docker's default bridge: the server has its own network
+                # stack, so it cannot reach the host's localhost.
+                ports=ports,
                 volumes={
                     self.store.host_library(instance): {
                         "bind": self.store.host_library(instance), "mode": "ro"},
@@ -305,6 +315,9 @@ class DockerController:
         if MODS_BIND not in binds:
             return "it has no mods folder mounted"
 
+        if NO_SUDO not in ((container.attrs.get("Config") or {}).get("Env") or []):
+            return "it lets the game use sudo"
+
         # Only the options log_config() sets: the daemon adds its own log-opts
         # defaults (daemon.json) to a container's config when creating it.
         logging = host_config.get("LogConfig") or {}
@@ -320,10 +333,20 @@ class DockerController:
         if image is not None and container.attrs.get("Image") not in (None, image):
             return "the server image was rebuilt"
 
-        # Nothing is published in host mode, so a port edit only needs a restart:
-        # the entrypoint regenerates the args and the game rebinds.
-        if host_config.get("NetworkMode") != "host":
-            return "it does not use host networking"
+        if host_config.get("NetworkMode") == "host":
+            return "it uses host networking"
+
+        try:
+            wanted = published_ports(self.store.load_config(instance))
+        except InstanceError:
+            return None  # starting it reports the unreadable config
+        published = {
+            key: int(bindings[0]["HostPort"])
+            for key, bindings in (host_config.get("PortBindings") or {}).items()
+            if bindings
+        }
+        if published != wanted:
+            return "its ports changed"
         return None
 
     def _image_id(self) -> str | None:
@@ -337,11 +360,9 @@ class DockerController:
     def host_port_conflicts(self, instance: Instance, cfg: dict) -> list[str]:
         """Ports wanted by this config that another *container* already holds.
 
-        Under host networking Docker no longer refuses to start on a collision --
-        the game just fails to bind and carries on half-working -- so the check
-        Docker used to do for us has to happen here. This sees any container on
-        the daemon, not only managed ones, which is what catches the likes of
-        Jenkins on 8080.
+        Docker refuses to start a container on a taken port; this says so when the
+        config is saved instead. It sees any running container that publishes
+        ports, not only managed ones, which catches the likes of Jenkins on 8080.
         """
         wanted = {spec.key: spec for spec in acevo.ports(cfg)}
         mine = self.container_name(instance)

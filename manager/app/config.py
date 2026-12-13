@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import secrets
+import socket
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -22,6 +23,24 @@ def _env(name: str, default: str | None = None) -> str:
     if value is None:
         raise RuntimeError(f"required environment variable {name} is not set")
     return value
+
+
+def _flag(name: str) -> bool:
+    value = os.environ.get(name, "").strip().lower()
+    if value not in ("", "0", "false", "no", "1", "true", "yes"):
+        # A typo must not silently leave the block off.
+        raise RuntimeError(f"{name} must be yes or no, not {value!r}")
+    return value in ("1", "true", "yes")
+
+
+def default_gateway(routes: Path = Path("/proc/net/route")) -> str:
+    """This container's default gateway, from the kernel's IPv4 routing table."""
+    for line in routes.read_text().splitlines()[1:]:
+        _iface, destination, gateway = line.split()[:3]
+        if destination == "00000000":
+            # Hex of the address as a little-endian machine holds it.
+            return socket.inet_ntoa(bytes.fromhex(gateway)[::-1])
+    raise RuntimeError(f"BLOCK_SERVER_CLIENTS is on, but {routes} has no default route")
 
 
 @dataclass(frozen=True)
@@ -48,7 +67,7 @@ class Settings:
     server_uid: int
 
     # Where this process reaches a game server's own HTTP port (for the player
-    # count). Servers use host networking, so from inside the manager's container
+    # count). Servers publish it on the host, so from inside the manager's container
     # that is the Docker host, which compose maps to host.docker.internal.
     game_host: str = "host.docker.internal"
 
@@ -56,6 +75,10 @@ class Settings:
     # Steam's keyless profile page, which Steam rate-limits per IP. Kept out of
     # repr() so a printed Settings never shows it.
     steam_api_key: str = field(default="", repr=False)
+
+    # A client address to refuse outright, or "" for none. BLOCK_SERVER_CLIENTS
+    # sets it to the gateway, which is where game servers' requests come from.
+    blocked_client: str = ""
 
     @property
     def instances_dir(self) -> Path:
@@ -120,4 +143,5 @@ def load_settings() -> Settings:
         server_uid=int(os.environ.get("SERVER_UID", "1010")),
         game_host=os.environ.get("GAME_HOST", "host.docker.internal"),
         steam_api_key=os.environ.get("STEAM_API_KEY", "").strip(),
+        blocked_client=default_gateway() if _flag("BLOCK_SERVER_CLIENTS") else "",
     )

@@ -50,7 +50,7 @@ them straight back up.
 its whole configuration as two deflate+base64 blobs on the command line. The
 container entrypoint rebuilds them from the mounted `server_launcher.json` every
 time it starts, so applying a config edit is a plain `docker restart`. Only what is
-fixed at create time (mounts, network mode, the log size limit, and the image itself)
+fixed at create time (mounts, published ports, the log size limit, and the image itself)
 needs a new container: `docker_ctl._stale` returns the reason,
 `restart()` and `start()` recreate when it gives one, and the edit page shows that
 reason beforehand. Recreating clears the container's log.
@@ -379,10 +379,43 @@ answers -- every other path is a 404. The manager asks only servers that are
 running, all at once with a one-second timeout, and stores nothing: like container
 status, the number is whatever the server says right now.
 
-Servers use host networking (nothing is published: going through Docker's NAT fails
-the AC EVO backend's UDP probe), so from inside the manager's container that port is
-on the Docker host, which `docker-compose.yml` maps to `host.docker.internal`.
-`GAME_HOST` overrides it.
+Servers publish that port on the Docker host, which `docker-compose.yml` maps to
+`host.docker.internal` inside the manager's container. `GAME_HOST` overrides it.
+
+## Server networking
+
+Each server container is on Docker's default bridge with `TcpPort`, `UdpPort` and
+`HttpPort` published under the same numbers, so it cannot reach the host's
+localhost. Publishing is fixed at create time, so `_stale` recreates a container
+whose ports differ from its config.
+
+Servers used host networking before, because with `docker run -p` the AC EVO
+backend's UDP probe failed: it sent a shutdown command about 2 s after the server
+registered (`Server can't be reached by UDP messages`), and the same config worked
+with `--network host`. The cause was never identified. On 2026-12-13, with ports
+published by the manager, a server registered, stayed up and was joined by a
+player, so the failure did not recur.
+
+## Keeping servers out of the manager
+
+A server's request to the published GUI port reaches the manager from its own
+network's gateway (Docker's userland proxy), while a LAN browser keeps its address
+(seen on Docker 29.10: `172.20.0.1` and `192.168.10.x`). `BLOCK_SERVER_CLIENTS`
+makes the manager answer 403 to the gateway. A request from the host to the LAN
+address keeps that address, but one to `127.0.0.1`, or from another Docker
+network, arrives from the gateway, so it is opt-in. Direct access to the manager container's
+address from the default bridge is already refused by Docker. After a Docker
+upgrade, check the source address in the manager's access log again.
+
+## No root in server containers
+
+The docker-wine base image adds `wineuser` to the `sudo` group with the password
+`wineuser`. Server containers are created with `USER_SUDO=no`, which takes it out
+of the group on each start. `_stale` recreates a container made without it.
+
+`no-new-privileges` would also block other setuid programs, but cannot be used:
+under snap Docker with AppArmor (Docker 29.10, kernel 5.15), a container with it
+fails with `exec ...: operation not permitted`.
 
 ## Players list
 
