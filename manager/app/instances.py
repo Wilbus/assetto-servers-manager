@@ -21,6 +21,7 @@ from pathlib import Path
 from .config import Settings
 from .games import acevo
 from .mods import iter_packages
+from .util import zones
 from .util.fs import chown_paths, link_or_copy, write_atomic
 
 log = logging.getLogger(__name__)
@@ -60,6 +61,176 @@ def _log_max_mb(raw) -> int:
         return DEFAULT_LOG_MAX_MB
 
 
+# -- scheduled restarts -------------------------------------------------------- #
+#
+# The one thing about a server that is neither its configuration nor its runtime
+# state: when the *manager* restarts it. So it lives here, in instance.json,
+# rather than in server_launcher.json (which the stock launcher also reads) or in
+# the container (which is rebuilt). See services/schedule.py for what happens.
+
+DEFAULT_RESTART_MESSAGE = "Scheduled restart in {minutes} minutes."
+DEFAULT_WARN_MINUTES = 5
+RESTART_MESSAGE_MAX = 200
+RESTART_WARN_MAX = 1440          # a day: the longest lead worth offering
+
+# 0 is Monday, as datetime.date.weekday() counts them.
+DAY_LABELS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+# The same days as the form's field names, `restart_days.<n>`.
+DAY_NAMES = frozenset(str(day) for day in range(7))
+
+# The edit form's schedule fields as typed: single-valued, unlike the days, which
+# are one checkbox each. This is what SaveResult.instance_form carries back.
+SCHEDULE_FORM_FIELDS = ("restart_times", "restart_zone", "restart_warn_minutes",
+                        "restart_message")
+
+# 24-hour, and no more: the hour alternatives cover 0-19 and 20-23, so 24:00 and
+# 99:00 are not it.
+_TIME = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
+
+
+def _as_list(raw) -> list:
+    if isinstance(raw, list | tuple):
+        return list(raw)
+    return [raw] if raw not in (None, "") else []
+
+
+def one_line(text: str, limit: int = RESTART_MESSAGE_MAX) -> str:
+    """Text as one printable line, however it was typed.
+
+    A restart message ends up in a server's log beside the server's own lines,
+    where a newline would let it forge one. Being told "no" costs more than being
+    shortened, so this cuts rather than refuses.
+    """
+    printable = "".join(char if char.isprintable() else " " for char in text)
+    return " ".join(printable.split())[:limit]
+
+
+def parse_times(raw) -> list[str]:
+    """Comma- or space-separated "HH:MM" times, normalised, deduped and sorted.
+
+    "4:00" and "04:00" are the same time; anything else is a ValueError saying
+    so, naming what it could not read.
+    """
+    if isinstance(raw, str):
+        raw = raw.replace(";", ",")
+    if not isinstance(raw, list | tuple):
+        raw = [raw]
+    times: list[str] = []
+    for entry in raw:
+        for part in str(entry).replace(",", " ").split():
+            if not (match := _TIME.match(part)):
+                raise ValueError(f"Restart time {part!r} is not a 24-hour HH:MM time")
+            if (normalised := f"{int(match[1]):02d}:{match[2]}") not in times:
+                times.append(normalised)
+    return sorted(times)
+
+
+@dataclass
+class RestartSchedule:
+    """When a server restarts itself, and what it is told first.
+
+    `times` are wall-clock "HH:MM" read in `zone`; an empty zone is the manager's
+    own. `days` empty means every day. Nothing here is derived from the server:
+    it is what the manager does, which is why it is not in the game's config.
+    """
+
+    enabled: bool = False
+    times: list[str] = field(default_factory=list)
+    days: list[int] = field(default_factory=list)
+    zone: str = ""
+    warn_minutes: int = DEFAULT_WARN_MINUTES
+    message: str = DEFAULT_RESTART_MESSAGE
+
+    @property
+    def active(self) -> bool:
+        """Whether there is anything for the scheduler to do."""
+        return self.enabled and bool(self.times)
+
+    def to_meta(self) -> dict:
+        return {"enabled": self.enabled, "times": list(self.times),
+                "days": list(self.days), "zone": self.zone,
+                "warn_minutes": self.warn_minutes, "message": self.message}
+
+    @classmethod
+    def from_meta(cls, raw) -> RestartSchedule:
+        """A schedule as stored, tolerating anything: these files are edited by
+        hand, and one wrong field must not stop a server being listed."""
+        if not isinstance(raw, dict):
+            return cls()
+        try:
+            times = parse_times(raw.get("times") or [])
+        except ValueError:
+            times = []
+            log.warning("ignoring restart times in %r", raw.get("times"))
+        # Not a bool: True is 1, which would quietly become Tuesday.
+        days = sorted({day for day in _as_list(raw.get("days"))
+                       if isinstance(day, int) and not isinstance(day, bool)
+                       and 0 <= day <= 6})
+        try:
+            warn = int(raw.get("warn_minutes", DEFAULT_WARN_MINUTES))
+        except (TypeError, ValueError):
+            warn = DEFAULT_WARN_MINUTES
+        message = raw.get("message")
+        return cls(enabled=bool(raw.get("enabled")), times=times, days=days,
+                   zone=str(raw.get("zone") or ""),
+                   warn_minutes=max(0, min(warn, RESTART_WARN_MAX)),
+                   message=one_line(message) if isinstance(message, str)
+                   and message.strip() else DEFAULT_RESTART_MESSAGE)
+
+
+def parse_restart_schedule(form: dict[str, list[str]]) -> RestartSchedule:
+    """The schedule an edit form submitted; ValueError says why it is unusable.
+
+    Called only when the form says it carried the section (`restart_present`), so
+    a form saved from elsewhere cannot clear a schedule by omitting it.
+    """
+    def first(name: str) -> str:
+        values = form.get(name)
+        return values[0].strip() if values and values[0] else ""
+
+    times = parse_times(first("restart_times"))
+    enabled = "restart_enabled" in form
+    if enabled and not times:
+        raise ValueError("Enter at least one restart time, as HH:MM")
+
+    zone = first("restart_zone")
+    if zone and not zones.known(zone):
+        raise ValueError(f"Unknown time zone {zone!r} — pick one from the list")
+
+    warn = first("restart_warn_minutes")
+    try:
+        warn_minutes = int(warn) if warn else 0
+    except ValueError:
+        raise ValueError(f"Warn must be a whole number of minutes, not {warn!r}") from None
+    if not 0 <= warn_minutes <= RESTART_WARN_MAX:
+        raise ValueError(f"Warn must be between 0 and {RESTART_WARN_MAX} minutes")
+
+    return RestartSchedule(
+        enabled=enabled,
+        times=times,
+        days=ticked_days(form),
+        zone=zone,
+        warn_minutes=warn_minutes,
+        message=one_line(first("restart_message")) or DEFAULT_RESTART_MESSAGE,
+    )
+
+
+def ticked_days(form: dict[str, list[str]]) -> list[int]:
+    """The days an edit form ticked. One checkbox per day, named after it, so
+    "ticked" is the only thing that has to be read: an unticked box submits
+    nothing and is indistinguishable from one that was never rendered.
+
+    Anything else named `restart_days.<something>` is not a day this manager
+    renders and is ignored rather than trusted: the form cannot produce it, and a
+    day outside 0-6 would leave a schedule that never fires. Matched against the
+    seven names rather than parsed, because `isdigit` also accepts ² -- and
+    `int("²")` raises.
+    """
+    tails = {name.removeprefix("restart_days.") for name in form
+             if name.startswith("restart_days.")}
+    return sorted(int(day) for day in tails & DAY_NAMES)
+
+
 class InstanceError(Exception):
     """A problem the user can fix, safe to render in the UI."""
 
@@ -90,6 +261,8 @@ class Instance:
     steam_library: str | None = None  # host path; None means the default library
     # Docker's log cap for this server's container (see docker_ctl.log_config).
     log_max_mb: int = DEFAULT_LOG_MAX_MB
+    # When the manager restarts this server, and what it says first.
+    restart_schedule: RestartSchedule = field(default_factory=RestartSchedule)
     meta: dict = field(default_factory=dict)
 
     def to_meta(self) -> dict:
@@ -100,6 +273,7 @@ class Instance:
             "autostart": self.autostart,
             "steam_library": self.steam_library,
             "log_max_mb": self.log_max_mb,
+            "restart_schedule": self.restart_schedule.to_meta(),
             **self.meta,
         }
 
@@ -160,6 +334,7 @@ class InstanceStore:
             autostart=bool(meta.get("autostart", False)),
             steam_library=meta.get("steam_library") or None,
             log_max_mb=_log_max_mb(meta.get("log_max_mb")),
+            restart_schedule=RestartSchedule.from_meta(meta.get("restart_schedule")),
             meta={k: v for k, v in meta.items() if k not in known},
         )
 

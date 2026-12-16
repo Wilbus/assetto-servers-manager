@@ -80,6 +80,11 @@ class Settings:
     # sets it to the gateway, which is where game servers' requests come from.
     blocked_client: str = ""
 
+    # The manager's own time zone, and the default a server's scheduled restart
+    # falls back to. Server containers stay on UTC whatever this says: the log
+    # parser reads their timestamps as UTC.
+    tz: str = "UTC"
+
     @property
     def instances_dir(self) -> Path:
         return self.data_dir / "instances"
@@ -144,4 +149,5 @@ def load_settings() -> Settings:
         game_host=os.environ.get("GAME_HOST", "host.docker.internal"),
         steam_api_key=os.environ.get("STEAM_API_KEY", "").strip(),
         blocked_client=default_gateway() if _flag("BLOCK_SERVER_CLIENTS") else "",
+        tz=os.environ.get("TZ", "").strip() or "UTC",
     )

@@ -244,6 +244,16 @@ h1, h2, h3 { line-height: 1.25; letter-spacing: -0.01em; }
   border-radius: var(--radius-sm);
 }
 .status-line { display: flex; align-items: center; gap: 0.85rem; }
+.status-main { display: flex; flex-direction: column; gap: 0.3rem; min-width: 0; }
+.next-restart {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+.next-restart .icon { width: 0.95rem; height: 0.95rem; }
 .page-status { margin-bottom: 1rem; }
 .page-status .status-block { background: var(--surface); box-shadow: var(--shadow); padding: 0.7rem 0.9rem; }
 
@@ -436,6 +446,7 @@ input[type="file"] { padding: 0.4rem; background: var(--surface-2); }
 .section-hint { margin: -0.4rem 0 0.8rem; }
 .field.check { display: flex; align-items: center; gap: 0.6rem; padding-top: 1.55rem; }
 .field.check label { margin: 0; }
+.days { display: flex; flex-wrap: wrap; gap: 0.3rem 1.1rem; }
 .stack > * + * { margin-top: 1rem; }
 
 .sticky-actions {

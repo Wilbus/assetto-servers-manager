@@ -15,6 +15,7 @@ import pytest
 
 import acevo_args
 from app.games import acevo
+from app.instances import RestartSchedule
 from helpers import edit_form, unescaped
 
 HX = {"HX-Request": "true"}
@@ -774,3 +775,116 @@ def test_delete_removes_the_container_even_if_stopping_failed(
     assert r.status_code == 200
     assert ("remove", instance.id) in docker.calls
     assert not services.store.dir_for(instance.id).exists()
+
+
+# -- scheduled restarts ---------------------------------------------------------- #
+
+
+def schedule_section(**overrides) -> dict:
+    """The schedule card's fields as the browser posts them."""
+    section = {"restart_present": "1", "restart_enabled": "on",
+               "restart_times": "04:00, 16:30", "restart_zone": "Europe/Amsterdam",
+               "restart_warn_minutes": "5", "restart_days.2": "on",
+               "restart_message": "Back in {minutes} minutes"}
+    section.update(overrides)
+    return {name: value for name, value in section.items() if value is not None}
+
+
+def test_a_schedule_is_saved_with_the_rest_of_the_form(client, services, created,
+                                                       form) -> None:
+    r = client.post(f"/instances/{created.id}/edit",
+                    data=dict(form, **schedule_section()))
+    assert r.status_code == 200, r.status_code
+    stored = services.store.get(created.id).restart_schedule
+    assert stored == RestartSchedule(enabled=True, times=["04:00", "16:30"],
+                                     days=[2], zone="Europe/Amsterdam", warn_minutes=5,
+                                     message="Back in {minutes} minutes")
+
+
+def test_an_unticked_schedule_is_saved_off(client, services, created, form) -> None:
+    section = schedule_section(restart_enabled=None, restart_zone=None,
+                               restart_warn_minutes=None, restart_message=None)
+    client.post(f"/instances/{created.id}/edit", data=dict(form, **section))
+    assert services.store.get(created.id).restart_schedule.enabled is False
+
+
+def test_a_form_from_elsewhere_does_not_clear_a_schedule(client, services, created,
+                                                         form) -> None:
+    client.post(f"/instances/{created.id}/edit",
+                data=dict(form, **schedule_section()))
+    # No restart_present: an older or partial form must leave it alone.
+    client.post(f"/instances/{created.id}/edit", data=form)
+    assert services.store.get(created.id).restart_schedule.enabled is True
+
+
+def test_a_bad_restart_time_is_refused_and_the_form_comes_back(
+        client, services, created, form) -> None:
+    r = client.post(f"/instances/{created.id}/edit",
+                    data=dict(form, **schedule_section(restart_times="half eight")))
+    assert "not a 24-hour HH:MM time" in unescaped(r)
+    assert services.store.get(created.id).restart_schedule.times == []
+    # What was typed is still on the page.
+    assert 'value="half eight"' in r.text
+
+
+def test_an_unknown_zone_is_refused(client, created, form) -> None:
+    r = client.post(f"/instances/{created.id}/edit",
+                    data=dict(form, **schedule_section(restart_zone="Europe/X")))
+    assert "Unknown time zone" in unescaped(r)
+
+
+def test_a_rejected_save_keeps_what_was_typed_in_the_schedule(
+        client, created, form) -> None:
+    """Both halves of one bug: a game field that is not a number bailed out
+    before the schedule was read at all, and a schedule with every day unticked
+    was not carried back, so the page showed the saved one instead."""
+    r = client.post(f"/instances/{created.id}/edit", data=dict(
+        form, **schedule_section(restart_times="half eight"),
+        **{"Server.MaxPlayers": "soon"}))
+    assert "not a 24-hour HH:MM time" in unescaped(r)
+    assert 'value="half eight"' in r.text
+
+    no_days = {name: value for name, value in schedule_section().items()
+               if not name.startswith("restart_days")}
+    r = client.post(f"/instances/{created.id}/edit", data=dict(
+        form, **no_days, **{"Server.MaxPlayers": "99"}))
+    assert "pit slots" in unescaped(r)
+    days = r.text.split('<div class="days"')[1].split("</div>")[0]
+    assert "checked" not in days
+
+
+def test_the_zone_hint_resolves_as_it_is_typed(client, created) -> None:
+    url = f"/instances/{created.id}/edit/zone-hint"
+    good = client.get(url, params={"restart_zone": "Europe/Amsterdam"}, headers=HX)
+    assert "UTC+0" in good.text and "hint-warn" not in good.text
+    bad = client.get(url, params={"restart_zone": "Europe/Amsterdan"}, headers=HX)
+    assert "not a time zone" in bad.text and "hint-warn" in bad.text
+
+
+def test_a_card_shows_when_a_server_next_restarts(client, services, docker,
+                                                  new_instance) -> None:
+    instance = new_instance()
+    instance.restart_schedule = RestartSchedule(enabled=True, times=["04:00"],
+                                                zone="Europe/Amsterdam")
+    services.store.save_meta(instance)
+    docker.set_state(instance, "running")
+
+    html = unescaped(client.get("/"))
+    assert "Restarts 04:00 Europe/Amsterdam" in html
+    assert 'data-testid="next-restart"' in html
+
+
+def test_a_server_without_a_schedule_shows_nothing(client, new_instance) -> None:
+    new_instance()
+    assert "next-restart" not in client.get("/").text
+
+
+def test_a_stopped_server_is_not_counting_down_to_a_restart(
+        client, services, docker, new_instance) -> None:
+    """The schedule says nothing about starting a server, so a stopped one has no
+    restart coming."""
+    instance = new_instance()
+    instance.restart_schedule = RestartSchedule(enabled=True, times=["04:00"])
+    services.store.save_meta(instance)
+    docker.set_state(instance, "exited")
+    assert "next-restart" not in client.get("/").text

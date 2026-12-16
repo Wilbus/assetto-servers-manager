@@ -271,6 +271,18 @@ def test_a_block_cut_short_by_the_next_line_still_counts() -> None:
     assert roster.drivers()[0].last_valid is False
 
 
+def test_the_managers_note_inside_a_block_is_not_part_of_it() -> None:
+    """A scheduled restart's warning is written into the same log, and can land
+    in the middle of a leaderboard block. It is not a verdict on anyone."""
+    roster = AcEvoRoster()
+    join(roster, CAR_A, "Ava Racer", AVA)
+    lap(roster, CAR_A, "02:10.000")
+    block = leaderboard_lines((CAR_A, 130_000, 1))
+    feed_all(roster, [*block[:-1], "[manager] Scheduled restart in 5 minutes.",
+                      block[-1]])
+    assert roster.drivers()[0].last_valid is False
+
+
 def test_an_unknown_flags_value_leaves_the_lap_unjudged() -> None:
     roster = AcEvoRoster()
     join(roster, CAR_A, "Ava Racer", AVA)

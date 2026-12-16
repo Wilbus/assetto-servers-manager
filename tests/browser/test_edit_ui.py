@@ -244,3 +244,71 @@ def test_leaving_messages_below_debug_warns_at_once(signed_in, new_instance,
     assert services.store.load_config(instance)["Debug"]["MessagesLog"] == "default"
     page = signed_in.goto(url)
     expect(warning).to_be_visible()
+
+
+# -- scheduled restarts ---------------------------------------------------------- #
+
+
+def schedule_card(page):
+    return page.get_by_test_id("restart-schedule")
+
+
+def test_the_schedule_card_saves_and_the_list_counts_down(signed_in, new_instance,
+                                                          services, docker) -> None:
+    instance = new_instance()
+    docker.set_state(instance, "running")  # a stopped server counts down to nothing
+    page = open_edit(signed_in, instance)
+    card = schedule_card(page)
+    card.get_by_test_id("restart-enabled").check()
+    card.get_by_test_id("restart-times").fill("4:00, 16:30")
+    card.get_by_test_id("restart-zone").fill("Europe/Amsterdam")
+    card.get_by_test_id("restart-message").fill("Back in {minutes} minutes")
+    page.get_by_test_id("save").click()
+    signed_in.toast("Saved. Restart the server to apply.")
+
+    stored = services.store.get(instance.id).restart_schedule
+    assert stored.enabled and stored.times == ["04:00", "16:30"]
+    assert stored.zone == "Europe/Amsterdam"
+    assert stored.message == "Back in {minutes} minutes"
+
+    # Whichever of the two comes first, the card counts down to it in its zone.
+    page.goto(signed_in.url("/"))
+    card_on_list = page.locator(f'[data-testid="instance-card"]'
+                                f'[data-instance="{instance.id}"]')
+    expect(card_on_list.get_by_test_id("next-restart")).to_contain_text(
+        "Restarts ")
+    expect(card_on_list.get_by_test_id("next-restart")).to_contain_text(
+        "Europe/Amsterdam · in ")
+
+
+def type_zone(page, text: str) -> None:
+    """Typed rather than filled: the hint follows keys, and a blur."""
+    zone = page.get_by_test_id("restart-zone")
+    zone.click()
+    zone.fill("")
+    zone.type(text, delay=10)
+
+
+def test_a_misspelled_zone_is_flagged_as_it_is_typed(signed_in, new_instance) -> None:
+    page = open_edit(signed_in, new_instance())
+    hint = page.get_by_test_id("zone-hint")
+
+    type_zone(page, "Europe/Amsterdan")
+    expect(hint).to_contain_text("not a time zone")
+    type_zone(page, "Europe/Amsterdam")
+    expect(hint).to_contain_text("UTC+")
+    expect(hint).not_to_contain_text("not a time zone")
+
+
+def test_a_bad_restart_time_is_refused_and_keeps_what_was_typed(
+        signed_in, new_instance, services) -> None:
+    instance = new_instance()
+    page = open_edit(signed_in, instance)
+    card = schedule_card(page)
+    card.get_by_test_id("restart-enabled").check()
+    card.get_by_test_id("restart-times").fill("half eight")
+    page.get_by_test_id("save").click()
+
+    expect(page.get_by_test_id("errors")).to_contain_text("not a 24-hour HH:MM time")
+    expect(card.get_by_test_id("restart-times")).to_have_value("half eight")
+    assert services.store.get(instance.id).restart_schedule.times == []

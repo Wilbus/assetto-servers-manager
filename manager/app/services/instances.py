@@ -12,20 +12,29 @@ import time
 from contextlib import suppress
 from copy import deepcopy
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 
 from ..config import Settings
 from ..docker_ctl import MISSING, DockerController, DockerError, Status
 from ..games import acevo
 from ..games.acevo_log import Driver
 from ..instances import (
+    DAY_LABELS,
     LOG_MAX_MB_RANGE,
+    RESTART_MESSAGE_MAX,
+    RESTART_WARN_MAX,
+    SCHEDULE_FORM_FIELDS,
     Instance,
     InstanceError,
     InstanceStore,
     parse_log_max_mb,
+    parse_restart_schedule,
+    ticked_days,
 )
+from ..util import zones
 from ..util.dotpath import get_path
 from . import history as hist
+from . import schedule as sched
 from .history import HistoryError, PlayerHistory
 from .players import PlayerProbe
 from .roster import RosterWatcher
@@ -55,6 +64,7 @@ class InstanceRow:
     ports: list[acevo.PortSpec] = field(default_factory=list)
     players: int | None = None     # None: not running, or it did not answer
     max_players: int | None = None
+    next_restart: sched.NextRestart | None = None   # None: no schedule
 
     @property
     def running(self) -> bool:
@@ -173,6 +183,10 @@ class InstanceService:
             (instance, cfg) for instance, cfg, status, _ in loaded
             if cfg and status is not None and status.running)
 
+        # One clock for the whole page, so every card counts down from the same
+        # moment; the schedule is read from instance.json, so this costs no calls.
+        now = datetime.now(timezone.utc)
+        default_zone = self.zone()
         return [InstanceRow(
             instance=instance,
             status=status,
@@ -181,7 +195,21 @@ class InstanceService:
             ports=acevo.ports(cfg) if cfg else [],
             players=counts.get(instance.id),
             max_players=acevo.max_players(cfg) if cfg else None,
+            # Only a running server has a restart coming: the schedule says
+            # nothing about starting one, so a stopped server's card would be
+            # counting down to something that will not happen.
+            next_restart=(sched.view(instance.restart_schedule, default_zone, now)
+                          if status is not None and status.running else None),
         ) for instance, cfg, status, problem in loaded]
+
+    def zone(self):
+        """The manager's own zone: what a schedule with no zone of its own means."""
+        return zones.fallback(self.settings.tz)
+
+    def zone_hint(self, name: str) -> tuple[str, bool]:
+        """What the schedule card says about a typed zone, for the edit page and
+        the hint it re-renders as the field is typed."""
+        return sched.zone_hint(name, self.zone(), datetime.now(timezone.utc))
 
     def row(self, instance: Instance) -> InstanceRow:
         return self.rows([instance])[0]
@@ -260,6 +288,11 @@ class InstanceService:
             "row": self.row(instance),
             "recreate_reason": recreate_reason,
             "log_max_mb_range": LOG_MAX_MB_RANGE,
+            "zone_names": zones.names(),
+            "day_labels": DAY_LABELS,
+            "restart_warn_max": RESTART_WARN_MAX,
+            "restart_message_max": RESTART_MESSAGE_MAX,
+            "zone_hint_for": self.zone_hint,
             "get": get_path,
             **acevo.edit_context(cfg, self._catalog(instance, installed)),
         }
@@ -281,22 +314,45 @@ class InstanceService:
     def save(self, instance: Instance, form: dict[str, list[str]]) -> SaveResult:
         typed = {name: form[name][0] for name in ("display_name", "log_max_mb")
                  if form.get(name)}
+
+        # The schedule is the manager's own, not the game's, so it is read from a
+        # marker rather than from the config: a form saved from elsewhere must not
+        # clear one by leaving the section out. Read and checked before anything
+        # that can bail out, so a rejected form comes back as it was typed.
+        schedule = instance.restart_schedule
+        schedule_errors: list[str] = []
+        if "restart_present" in form:
+            typed.update({name: form[name][0] for name in SCHEDULE_FORM_FIELDS
+                          if form.get(name)})
+            # Always, even with nothing ticked: the page falls back to the saved
+            # schedule for a field it is not given, and every day unticked is a
+            # different schedule from the saved one.
+            typed["restart_days"] = ",".join(str(day) for day in ticked_days(form))
+            # Whether the box was ticked, not only that it was.
+            typed["restart_enabled"] = "1" if "restart_enabled" in form else "0"
+            try:
+                schedule = parse_restart_schedule(form)
+            except ValueError as exc:
+                schedule_errors.append(str(exc))
+
         saved_cfg = self.store.load_config(instance)
         try:
             cfg = acevo.apply_form(deepcopy(saved_cfg), form)
         except ValueError as exc:  # a number field that is not a number
-            return SaveResult(saved_cfg, [f"Invalid value: {exc}"],
+            return SaveResult(saved_cfg,
+                              [f"Invalid value: {exc}", *schedule_errors],
                               instance_form=typed)
 
         # Every check runs before anything is written, so a rejected form never
         # leaves the config saved and instance.json not (or the other way round).
-        errors: list[str] = []
+        errors: list[str] = list(schedule_errors)
         log_max_mb = instance.log_max_mb
         if "log_max_mb" in typed:
             try:
                 log_max_mb = parse_log_max_mb(typed["log_max_mb"])
             except ValueError as exc:
                 errors.append(str(exc))
+
         errors += self.preflight(instance, cfg)
         if errors:
             return SaveResult(cfg, errors, instance_form=typed)
@@ -308,6 +364,7 @@ class InstanceService:
         if display := typed.get("display_name", "").strip():
             instance.name = display
         instance.log_max_mb = log_max_mb
+        instance.restart_schedule = schedule
         self.store.save_meta(instance)
 
         try:

@@ -67,10 +67,14 @@ class FakeDocker(DockerController):
         self.logs: dict[str, list[str]] = {}
         self.down = False                       # daemon unreachable
         self.fail_next: dict[str, str] = {}     # action -> error message, once
+        # Actions that fail every time, for a thing that must stay broken.
+        self.fail_every: dict[str, str] = {}
         self.taken_ports: dict[str, str] = {}   # "9700/udp" -> container name
         self.stale: str | None = None           # needs_recreate's reason, if any
         # Every follow() handed out: (instance id, since, follower).
         self.followers: list[tuple[str, datetime | None, FakeFollower]] = []
+        # Every announce() received: (instance id, line).
+        self.announced: list[tuple[str, str]] = []
 
     @property
     def client(self):  # noqa: D401 - poison, not a property anyone should read
@@ -78,15 +82,18 @@ class FakeDocker(DockerController):
 
     # -- helpers for tests ----------------------------------------------------
 
-    def set_state(self, instance: Instance, state: str, exit_code: int = 0) -> None:
+    def set_state(self, instance: Instance, state: str, exit_code: int = 0):
         self.containers[self.container_name(instance)] = FakeContainer(
             state=state, exit_code=exit_code)
+        return self.containers[self.container_name(instance)]
 
     def _check(self, action: str) -> None:
         if self.down:
             raise DockerError("Cannot reach the Docker daemon (fake)")
         if action in self.fail_next:
             raise DockerError(self.fail_next.pop(action))
+        if action in self.fail_every:
+            raise DockerError(self.fail_every[action])
 
     # -- inspection -----------------------------------------------------------
 
@@ -153,6 +160,11 @@ class FakeDocker(DockerController):
         self.calls.append(("remove", instance.id))
         self.containers.pop(self.container_name(instance), None)
         self._end_follows(instance)
+
+    def announce(self, instance: Instance, line: str) -> None:
+        self._check("announce")
+        self.calls.append(("announce", instance.id))
+        self.announced.append((instance.id, line))
 
     def follow(self, instance: Instance, tail: int = 200,
                since: datetime | None = None) -> FakeFollower:

@@ -10,6 +10,7 @@ from __future__ import annotations
 import codecs
 import math
 import re
+import shlex
 import threading
 from collections.abc import Iterator
 from contextlib import suppress
@@ -45,6 +46,24 @@ NO_SUDO = "USER_SUDO=no"
 # a server can reach neither its neighbours nor anything else on the daemon's
 # default bridge.
 ICC_OPTION = "com.docker.network.bridge.enable_icc"
+# Where the server's output lands inside its container: the named pipe the
+# entrypoint reads through, so that the manager can write into a server's log too
+# (see announce). The entrypoint and this must agree on the path.
+SERVER_PIPE = "/tmp/acevo-server-output"
+
+# How long announce() waits for the entrypoint's reader to take the line. Opening
+# the pipe blocks until there is one, and a server whose reader has died must not
+# take the manager's thread with it.
+ANNOUNCE_TIMEOUT = 10
+
+# What announce()'s command exits with when there is no pipe to write to. The
+# message for it is built in Python: a server's name is whatever was typed, and
+# it must never reach a shell.
+NO_PIPE = 3
+
+# What `timeout` exits with when the write never got through, which is what a
+# server whose log reader has died looks like from here.
+TIMED_OUT = 124
 
 
 def log_config(instance: Instance) -> dict[str, str]:
@@ -345,6 +364,58 @@ class DockerController:
         except DAEMON_ERRORS as exc:
             raise DockerError(_explain(exc)) from exc
 
+    # -- saying something -----------------------------------------------------
+
+    def announce(self, instance: Instance, line: str) -> None:
+        """Write one line into a running container's log.
+
+        The server has no interface for this -- its HTTP port answers one path
+        with a player count, and nothing the manager can send reaches the game's
+        chat -- so a warning about a scheduled restart goes where an administrator
+        would look instead: the container's log, beside the server's own output.
+
+        It gets there through the pipe the entrypoint reads the server's output
+        through, which is why every run has one whether or not the log filter is
+        on. Going in at that end means the line is treated as any other line the
+        server writes, and `[manager] ` is not a prefix the filter drops.
+        """
+        container = self.find(instance)
+        if container is None:
+            raise DockerError(f"{instance.name} has no container to write to")
+        # The pipe is checked for first: on a container still running an image
+        # from before it existed there is nothing there, and `>` would quietly
+        # create an ordinary file and call it a success. Nothing about the server
+        # reaches the shell but the pipe and the message, and the message is
+        # quoted: `Ann "Quick` as a name must not break the command, and `$HOME`
+        # in one must not be expanded inside the server.
+        write = f"printf '%s\\n' {shlex.quote(line)} > {SERVER_PIPE}"
+        try:
+            result = container.exec_run(
+                ["timeout", str(ANNOUNCE_TIMEOUT), "sh", "-c",
+                 f"[ -p {SERVER_PIPE} ] || exit {NO_PIPE}; {write}"],
+                demux=True,
+                # As the user the server runs as, not as root: the pipe is that
+                # user's, and the kernel refuses to let a different user write a
+                # file in a world-writable sticky directory such as /tmp (the
+                # fs.protected_fifos and fs.protected_regular settings), root
+                # included. Seen on Docker 29.10 with Ubuntu's defaults.
+                user=str(self.settings.server_uid))
+        except DAEMON_ERRORS as exc:
+            raise DockerError(_explain(exc)) from exc
+        # ExecResult has no stderr of its own: with demux, output is the pair.
+        stdout, stderr = result.output if result.output else (None, None)
+        if result.exit_code == NO_PIPE:
+            raise DockerError(
+                f"Could not warn {instance.name}: there is no log pipe at "
+                f"{SERVER_PIPE}. Restart it to pick up the new server image.")
+        if result.exit_code == TIMED_OUT:
+            raise DockerError(
+                f"{instance.name} did not take the line: nothing read its log "
+                f"for {ANNOUNCE_TIMEOUT} seconds.")
+        if result.exit_code:
+            raise DockerError(f"Could not write to {instance.name}'s log: "
+                              f"{_text(stderr, stdout)}")
+
     def needs_recreate(self, instance: Instance) -> str | None:
         """Why the container must be recreated rather than restarted, or None."""
         container = self.find(instance)
@@ -550,3 +621,14 @@ def _explain(exc: Exception) -> str:
         return (f"{message}\n\nThe manager cannot use the Docker socket. Check the "
                 "bind mount and the container's group membership.")
     return message
+
+
+def _text(*outputs) -> str:
+    """An exec result's streams as text: docker-py hands back bytes, and with
+    demux the two arrive separately."""
+    for output in outputs:
+        if isinstance(output, bytes | bytearray):
+            output = output.decode("utf-8", "replace")
+        if text := str(output or "").strip():
+            return text
+    return "(no output)"

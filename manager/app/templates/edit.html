@@ -54,6 +54,9 @@
         x-data="dirtyForm({{ 'true' if rejected else 'false' }})"
         :data-dirty="dirty ? '' : false" @input="mark()" @change="mark()">
     <input type="hidden" name="cars_present" value="1">
+    {# Says the form carried the schedule section, so a save from elsewhere
+       cannot clear one by leaving it out. #}
+    <input type="hidden" name="restart_present" value="1">
 
     <section class="card">
       <h2>Instance</h2>
@@ -74,6 +77,92 @@
             22 MB an hour for three drivers), and so does Trace. Changing it
             recreates the container on the next Restart, which clears its current
             log.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="card" data-testid="restart-schedule">
+      {% set sched = instance.restart_schedule %}
+      {% set typed = instance_form or {} %}
+      {# A rejected save shows what was typed; otherwise the saved schedule. #}
+      {% set times = typed.get("restart_times", sched.times | join(", ")) %}
+      {% set zone_value = typed.get("restart_zone", sched.zone) %}
+      {% set warn = typed.get("restart_warn_minutes", sched.warn_minutes) %}
+      {% set message = typed.get("restart_message", sched.message) %}
+      {% set days_typed = typed.get("restart_days") %}
+      {% set days_on = days_typed.split(",") if days_typed is not none
+                        else sched.days | map("string") | list %}
+      {% set enabled = typed.get("restart_enabled",
+                                 "1" if sched.enabled else "0") == "1" %}
+      {% set hint_text, hint_bad = zone_hint_for(zone_value) %}
+
+      <h2>Scheduled restart</h2>
+      <p class="hint section-hint">Restart this server at these times. It takes
+        effect while the manager is running; a server that is stopped is left
+        stopped. The warning is written to the server's log — the game has no way
+        of being told anything, so drivers do not see it in game.</p>
+
+      <div class="form-grid">
+        <div class="field check wide">
+          <input type="checkbox" id="restart_enabled" name="restart_enabled"
+                 data-testid="restart-enabled" {% if enabled %}checked{% endif %}>
+          <label for="restart_enabled">Restart on a schedule</label>
+        </div>
+
+        <div class="field">
+          <label for="restart_times">Restart at</label>
+          <input id="restart_times" name="restart_times" data-testid="restart-times"
+                 value="{{ times }}" placeholder="04:00, 16:30">
+          <p class="hint">24-hour times, comma separated. Each is read in the time
+            zone below, so it follows daylight saving on its own.</p>
+        </div>
+
+        <div class="field">
+          <label for="restart_zone">Time zone</label>
+          <input id="restart_zone" name="restart_zone" data-testid="restart-zone"
+                 list="zone-names" value="{{ zone_value }}" placeholder="the manager's"
+                 hx-get="/instances/{{ instance.id }}/edit/zone-hint"
+                 hx-target="#zone-hint" hx-swap="outerHTML" hx-include="this"
+                 hx-trigger="keyup changed delay:400ms, change">
+          <datalist id="zone-names">
+            {% for name in zone_names %}<option value="{{ name }}"></option>{% endfor %}
+          </datalist>
+          {% with hint = hint_text, bad = hint_bad %}
+            {% include "_zone_hint.html" %}
+          {% endwith %}
+        </div>
+
+        <div class="field">
+          <label for="restart_warn_minutes">Warn, minutes before</label>
+          <input type="number" id="restart_warn_minutes" name="restart_warn_minutes"
+                 data-testid="restart-warn" step="1" min="0"
+                 max="{{ restart_warn_max }}" value="{{ warn }}">
+          <p class="hint">Zero writes nothing. The line goes in the server's log
+            ahead of the restart, where an administrator would see it.</p>
+        </div>
+
+        <div class="field wide">
+          <label for="restart_message">Message</label>
+          <input id="restart_message" name="restart_message"
+                 data-testid="restart-message" maxlength="{{ restart_message_max }}"
+                 value="{{ message }}">
+          <p class="hint">{minutes} becomes the minutes left, so one message fits
+            every lead time. It is written as one line beside the server's own
+            output.</p>
+        </div>
+
+        <div class="field wide">
+          <span class="label">Days</span>
+          <div class="days" role="group" aria-label="Days of the week">
+            {% for day in range(7) %}
+              <label class="inline small" data-testid="restart-day-{{ day }}">
+                <input type="checkbox" name="restart_days.{{ day }}"
+                       {% if day | string in days_on %}checked{% endif %}>
+                {{ day_labels[day] }}
+              </label>
+            {% endfor %}
+          </div>
+          <p class="hint">None ticked means every day.</p>
         </div>
       </div>
     </section>

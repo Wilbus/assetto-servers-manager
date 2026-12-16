@@ -15,6 +15,7 @@ from .instances import InstanceService
 from .mods import ModService
 from .players import PlayerProbe
 from .roster import RosterWatcher
+from .schedule import RestartScheduler
 
 
 @dataclass
@@ -29,5 +30,6 @@ class Services:
     avatars: SteamAvatars
     history: PlayerHistory
     recorder: HistoryRecorder
+    scheduler: RestartScheduler
     instances: InstanceService
     mods: ModService

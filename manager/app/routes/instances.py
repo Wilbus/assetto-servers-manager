@@ -134,6 +134,19 @@ def mode_fragment(request: Request, instance: InstanceDep, services: Svc):
                   **services.instances.fragment_view(instance, form))
 
 
+@router.get("/instances/{instance_id}/edit/zone-hint", response_class=HTMLResponse)
+def zone_hint(request: Request, instance: InstanceDep, services: Svc,
+              zone: str = Query("", alias="restart_zone")):
+    """What a typed time zone resolves to, for the schedule card's hint.
+
+    Not instance-specific, but scoped to one so it stays behind the same auth and
+    the same page the field lives on. The parameter is named after the field, so
+    the form's own `hx-include` fills it in without a second attribute.
+    """
+    hint, bad = services.instances.zone_hint(zone)
+    return render(request, "_zone_hint.html", hint=hint, bad=bad)
+
+
 @router.post("/instances/{instance_id}/edit", response_class=HTMLResponse)
 async def save_instance(request: Request, instance: InstanceDep, services: Svc):
     form = _multi((await request.form()).multi_items())

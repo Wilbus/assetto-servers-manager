@@ -6,12 +6,21 @@
 {% set target = "#status-" ~ instance.id %}
 <div id="status-{{ instance.id }}" class="status-block" data-testid="status"
      {% if oob %}hx-swap-oob="true"{% endif %}>
-  <div class="status-line">
-    {{ status_pill(row) }}
-    <span class="players {{ '' if row.running else 'idle' }}" data-testid="players"
-          title="{% if not row.running %}Not running{% elif row.players is none %}The server did not answer on its HTTP port — still starting, or not reachable from the manager (GAME_HOST){% else %}Players connected{% endif %}">
-      {{ icon('users') }}<span>{{ row.players_label }}</span>
-    </span>
+  <div class="status-main">
+    <div class="status-line">
+      {{ status_pill(row) }}
+      <span class="players {{ '' if row.running else 'idle' }}" data-testid="players"
+            title="{% if not row.running %}Not running{% elif row.players is none %}The server did not answer on its HTTP port — still starting, or not reachable from the manager (GAME_HOST){% else %}Players connected{% endif %}">
+        {{ icon('users') }}<span>{{ row.players_label }}</span>
+      </span>
+    </div>
+    {% if row.next_restart %}
+      {# Recomputed by the status poll, so it counts down without a poll of its own. #}
+      <p class="next-restart" data-testid="next-restart"
+         title="Restarts at {{ row.next_restart.label }}, in this server's time zone">
+        {{ icon('clock') }}<span>Restarts {{ row.next_restart.label }} · in {{ row.next_restart.countdown }}</span>
+      </p>
+    {% endif %}
   </div>
   <div class="actions">
     {% if row.running %}

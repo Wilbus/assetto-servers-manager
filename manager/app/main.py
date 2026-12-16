@@ -29,6 +29,7 @@ from .services.instances import InstanceService
 from .services.mods import ModService
 from .services.players import PlayerProbe
 from .services.roster import RosterWatcher
+from .services.schedule import RestartScheduler
 from .steam import SteamCmd, SteamError
 from .web import STATIC_DIR, Toast, is_htmx, notify, render
 
@@ -41,7 +42,8 @@ def build_services(settings: Settings, *, docker: DockerController | None = None
                    players: PlayerProbe | None = None,
                    roster: RosterWatcher | None = None,
                    avatars: SteamAvatars | None = None,
-                   history: PlayerHistory | None = None) -> Services:
+                   history: PlayerHistory | None = None,
+                   scheduler: RestartScheduler | None = None) -> Services:
     # The mod store has to exist before the first upload or catalog read; nothing
     # else creates it, and an absent directory would silently mean "no mods".
     settings.mods_dir.mkdir(parents=True, exist_ok=True)
@@ -62,6 +64,7 @@ def build_services(settings: Settings, *, docker: DockerController | None = None
         avatars=avatars or SteamAvatars(api_key=settings.steam_api_key),
         history=history,
         recorder=HistoryRecorder(instances, history),
+        scheduler=scheduler or RestartScheduler(instances, docker),
         instances=instances,
         mods=ModService(settings, store),
     )
@@ -73,21 +76,26 @@ def create_app(settings: Settings | None = None, *,
                players: PlayerProbe | None = None,
                roster: RosterWatcher | None = None,
                avatars: SteamAvatars | None = None,
-               history: PlayerHistory | None = None) -> FastAPI:
+               history: PlayerHistory | None = None,
+               scheduler: RestartScheduler | None = None) -> FastAPI:
     services = build_services(settings or load_settings(), docker=docker,
                               steam=steam, players=players, roster=roster,
-                              avatars=avatars, history=history)
+                              avatars=avatars, history=history,
+                              scheduler=scheduler)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         # Follow running servers' logs for as long as the manager runs, so the
         # Players list never depends on a log Docker may have rotated away. Player
-        # counts are recorded the same way: whether or not a page is open.
+        # counts are recorded the same way: whether or not a page is open. Servers
+        # whose time has come are restarted the same way too.
         services.roster.start()
         services.recorder.start()
+        services.scheduler.start()
         try:
             yield
         finally:
+            services.scheduler.close()
             services.recorder.close()
             services.roster.close()
             services.history.close()

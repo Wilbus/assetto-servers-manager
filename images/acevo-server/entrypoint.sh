@@ -66,11 +66,30 @@ mapfile -t GAME_ARGS < <(python3 /opt/acevo/acevo_args.py -c "$CONFIG" --game-di
 # down the wineserver is what actually stops the game; without this the container
 # waits out the full stop timeout and gets SIGKILLed.
 game_pid=""
+reader_pid=""
+
+# Let the reader finish the server's output before the container goes. Closing our
+# own write end is what tells it there is nothing more coming, and waiting for it
+# is what keeps the server's last lines out of the void -- and keeps "server
+# exited" from printing ahead of them.
+#
+# The reader only sees EOF once every writer of the pipe is gone, so whatever is
+# called before this must have let go of the write end. shutdown() does; so does
+# the wineserver teardown below, for a server that exited by itself.
+drain () {
+    exec 3>&-
+    if [ -n "$reader_pid" ]; then
+        wait "$reader_pid" 2>/dev/null
+        reader_pid=""
+    fi
+}
+
 shutdown () {
     log "received SIGTERM, shutting down"
     [ -n "$game_pid" ] && kill -TERM "$game_pid" 2>/dev/null || true
     wineserver -k 2>/dev/null || true
     wait "$game_pid" 2>/dev/null || true
+    drain
     exit 0
 }
 trap shutdown TERM INT
@@ -82,22 +101,39 @@ export WINEDEBUG
 cd "$GAME_DIR"
 # The manager's Players list reads this line for the run's log flags.
 log "starting $EXE (WINEDEBUG=$WINEDEBUG; extra args: ${GAME_ARGS[*]:4})"
+
+# The server's output always goes through a named pipe, whether or not the log
+# filter is on. That is what lets the manager write a line into this server's log
+# from outside it -- the warning before a scheduled restart, see
+# DockerController.announce -- and it is a `|` with one difference that matters
+# here: $! stays the server's pid for the trap below.
+#
+# Something must always be reading the pipe. With nothing reading it, the
+# server's next write would kill it, so the filter is followed by `cat` should it
+# ever fail, and the unfiltered case reads through `cat` itself.
+output=/tmp/acevo-server-output
+rm -f "$output"
+mkfifo "$output"
 if [ "$(python3 /opt/acevo/acevo_args.py -c "$CONFIG" --filters-messages)" = yes ]; then
     # At Debug the messages channel's routine traffic is nearly all of a busy
     # server's log, and grows faster than the number of drivers, so it is dropped
-    # here, before Docker stores it (see acevo_log_filter.py). The server writes
-    # into a named pipe rather than a `|`, so that $! is still the server.
+    # here, before Docker stores it (see acevo_log_filter.py).
     log "dropping the messages channel's routine lines (Debug: Keep the full messages log)"
-    output=/tmp/acevo-server-output
-    rm -f "$output"
-    mkfifo "$output"
-    # Should the filter ever fail, cat passes the rest through: with nothing
-    # reading the pipe, the server's next write would kill it.
     { python3 /opt/acevo/acevo_log_filter.py || cat; } < "$output" &
-    wine "$GAME_DIR/$EXE" "${GAME_ARGS[@]}" > "$output" 2>&1 &
 else
-    wine "$GAME_DIR/$EXE" "${GAME_ARGS[@]}" 2>&1 &
+    cat < "$output" &
 fi
+reader_pid=$!
+
+# This script holds the pipe's write end open for the whole run, and the server
+# is started with that end closed so nothing it spawns inherits it. A reader only
+# sees EOF once every writer is gone, and without this the reader could finish on
+# the manager's one-line note -- or on the first byte of anything -- and exit,
+# leaving the server blocked for good opening a pipe nobody reads while the
+# container still reports itself running.
+exec 3>"$output"
+
+wine "$GAME_DIR/$EXE" "${GAME_ARGS[@]}" > "$output" 2>&1 3>&- &
 game_pid=$!
 
 # `wait` on its own swallows signals until the child exits; loop so the trap runs.
@@ -106,5 +142,13 @@ while kill -0 "$game_pid" 2>/dev/null; do
     # wait returns >128 when interrupted by a signal rather than child exit
     [ "${rc:-0}" -le 128 ] && break
 done
+# The server is gone, but a wine helper of its may still hold the pipe's write
+# end, and the reader would wait for it for as long as the container lives. A
+# container can only be restarted once it exits, and hanging here is what would
+# keep it from exiting: the server would be down while its card said it was running,
+# whatever the restart policy. Tearing the wineserver down is what shutdown()
+# does for a stop; this is the same for an exit that came on its own.
+wineserver -k 2>/dev/null || true
+drain
 log "server exited with status ${rc:-0}"
 exit "${rc:-0}"

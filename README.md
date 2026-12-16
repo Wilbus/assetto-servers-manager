@@ -130,6 +130,37 @@ for about 10 minutes at a time. A key Steam refuses is reported in the manager's
 Each server keeps up to **Log size limit (MB)** of log, 1000 by default, and deletes
 the oldest first. Routine messages-channel traffic is left out to save space.
 
+## Scheduled restarts
+
+A server can restart itself at set times. Open its **Edit** page, tick **Restart on
+a schedule** in the Scheduled restart card, and set:
+
+| Setting | |
+|---|---|
+| **Restart at** | One or more 24-hour times, comma separated: `04:00, 16:30`. |
+| **Time zone** | The zone those times are read in, e.g. `Europe/Amsterdam`. Leave it empty for the manager's own. Type-ahead suggests names, and the hint under the field says what the zone resolves to. |
+| **Warn, minutes before** | How early to write the message. Zero writes nothing. |
+| **Message** | Written to the server's log ahead of the restart. `{minutes}` becomes the minutes left. |
+| **Days** | None ticked means every day. |
+
+**Save**, then the schedule is live — no restart of the server is needed. Each
+server card then counts down to its next restart, and the countdown is in the
+server's own time zone.
+
+Worth knowing:
+
+* The manager has to be running for a restart to happen, and the server has to be
+  running too: a server that is stopped is left stopped, however many times its
+  time comes.
+* A restart that the manager missed — because it was down, or Docker was
+  unreachable — is skipped rather than done late. Within about two minutes it
+  still happens.
+* The time zone decides when it fires, so a server set to `Europe/Amsterdam` at
+  `04:00` restarts at 03:00 UTC in winter and 02:00 UTC in summer, by itself.
+* The warning goes in the server's **log**, which only someone watching the
+  manager can see: the game has no way to be sent a message, so drivers do not
+  get it in game. If your players need telling, tell them somewhere they do look.
+
 ## Ports
 
 ### The UDP port must be reachable from the internet

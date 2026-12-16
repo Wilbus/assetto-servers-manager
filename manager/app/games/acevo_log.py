@@ -74,6 +74,12 @@ from datetime import datetime, timezone
 # The messages channel's levels that log the payload naming a driver's car.
 CAR_LOG_LEVELS = ("debug", "trace")
 
+# What the manager writes into a server's log ahead of a scheduled restart (see
+# DockerController.announce and services/schedule.py). It has no log prefix, so
+# feed() ignores it -- except inside a leaderboard block, which takes every
+# unprefixed line as part of itself, so that is checked for by name.
+MANAGER_PREFIX = "[manager] "
+
 # spdlog's prefix: [time] [channel] [level] message. The container runs in UTC.
 _HEADER = re.compile(
     r"^\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?)\] \[(\w+)\] \[(\w+)\] (.*)$")
@@ -192,6 +198,8 @@ class AcEvoRoster:
         if self._block is not None:
             # A leaderboard runs to the blank line its message ends with (one
             # "lines {...}" entry per car), or failing that to the next line.
+            if line.startswith(MANAGER_PREFIX):
+                return  # the manager's note, not part of the block
             if header is None and line.strip():
                 self._block.append(line.strip())
                 return

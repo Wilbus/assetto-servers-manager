@@ -92,6 +92,7 @@ than in a spawned container. The GUI shows a code box when the prompt appears.
 | `manager/app/services/roster.py` | Follows each running server's log to keep its Players list current. |
 | `manager/app/services/avatars.py` | Looks up and caches each driver's Steam avatar for the Players list. |
 | `manager/app/services/history.py` | Records each running server's player count once a minute, for the History tab. |
+| `manager/app/services/schedule.py` | Restarts servers whose scheduled time has come, and warns in their log first. |
 | `manager/app/web.py` | Rendering, toasts, asset URLs. |
 | `manager/app/games/acevo.py` | The server's config, edit form, validation, content, ports and player-count probe. |
 | `manager/app/games/acevo_log.py` | Rebuilds who is on an AC EVO server, and their laps, from its log. |
@@ -493,6 +494,154 @@ Both tabs are plain links, so they also work as pages (`/players`, `/history`)
 without JavaScript. The graph itself needs JavaScript and says so in a
 `<noscript>`. That line cannot be checked by a browser test: Chromium with
 JavaScript disabled through Playwright still parses `<noscript>` as if scripts ran.
+
+## Scheduled restarts
+
+Each server can restart itself at set times, with a warning written into its log
+first. The schedule is `restart_schedule` in the instance's `instance.json`:
+times of day, the days they apply to, the time zone they are read in, and a
+message with a lead time.
+
+It is not in `server_launcher.json`, which is the game's file and is read by the
+stock launcher too, and not in the container, which is rebuilt. It is a decision
+the *manager* makes, so it sits with the manager's own settings for that server.
+
+### Telling when one is due
+
+`RestartScheduler` (`services/schedule.py`) is a thread like the roster watcher
+and the history recorder, ticking every 15 s. It remembers nothing: whether a
+restart is due is the most recent scheduled instant compared with the container's
+`StartedAt`. A container that started after that instant has already been
+restarted -- by the scheduler, or by someone pressing the button -- so nothing is
+recorded anywhere and a manager restart cannot restart a server twice. This is
+the same rule as everywhere else here: runtime state lives in Docker.
+
+A restart happens only inside a two-minute grace window after its time, so a
+manager that was down overnight skips the restart instead of doing it at
+breakfast, and a stopped server is left stopped: the schedule says nothing about
+starting one.
+
+The one thing that *is* remembered is the announcement, because Docker cannot say
+whether a line was written. It is kept in memory per server, so a manager restart
+inside the lead window can write the line twice. A repeated log line is harmless;
+a repeated restart is not, which is why the restart check does not work this way.
+
+### Telling the players
+
+The game has no interface for this. Its HTTP port answers one path with a player
+count and 404s everything else, there is no RCON and no console, `server_launcher.json`
+has no message field, and the chat messages in the binary
+(`MultiplayerChatMessage`, `AdminCommand`) travel from an authenticated client
+over the game protocol with no server-side entry point. Connecting a fake client
+would mean reimplementing the Steam handshake, so: nothing is sent to the game.
+
+What is written instead goes into the container's log, through the named pipe the
+entrypoint reads the server's output through -- which is why every run has one now,
+whether or not the log filter is on. `docker exec` writes into it, and the line
+comes out at the other end in `docker logs` beside the server's own output.
+
+Three things are worth knowing about how that is done, all learned by trying:
+
+* **It runs as the server's user, not as root.** The pipe belongs to `wineuser`,
+  and the kernel refuses to let a *different* user write a file in a
+  world-writable sticky directory such as `/tmp` -- the `fs.protected_fifos` and
+  `fs.protected_regular` settings -- root included. Writing as root fails with
+  `Permission denied` however the mode is set; writing as the owner works. The
+  manager already knows that uid (`SERVER_UID`, the one it chowns instance
+  directories to).
+* **The entrypoint holds the pipe's write end open for the whole run**, and starts
+  the server with that end closed. A reader only sees EOF once every writer is
+  gone, so without this the reader could finish on the manager's one-line note
+  and exit, leaving the server blocked for good opening a pipe nobody reads --
+  a container that reports itself running while the server never starts.
+  Reproduced exactly that way. Holding it also means the server's last lines are
+  still in the pipe when it exits, so the entrypoint closes its end and waits for
+  the reader before logging "server exited"; otherwise they, and that line's
+  order, are lost.
+
+  Two things about that are worth knowing, and neither is checked here. A warning
+  written in the moment between the reader starting and the entrypoint opening its
+  own end can still give the reader EOF; the window is one shell instruction wide.
+  Closing it means holding the pipe open read-write, and that would leave the pipe
+  with a reader even if the real one died, so a server whose log reader had gone
+  would block on a full pipe instead of being killed by it -- which is the one
+  thing the `|| cat` fallback exists to avoid.
+
+  `drain` waits for the reader without a bound, and needs the teardown before it
+  to finish: a wine helper of an exited server may still hold the write end. A
+  container can only be restarted once it exits, and hanging in the drain is what
+  would keep it from exiting -- so the server would be down while its card said
+  it was running, whatever the restart policy.
+* **The obvious shortcut does not work.** Writing to `/proc/1/fd/1`, PID 1's
+  stdout, would have avoided touching the entrypoint at all: it is the pipe Docker
+  collects, and it needs no image rebuild. It is denied in a server container
+  because access to another process's `/proc/<pid>/fd` needs `CAP_SYS_PTRACE`,
+  which Docker's default capability set does not include, and Yama's
+  `ptrace_scope=1` refuses it for same-uid strangers too. Verified on both the
+  alpine and the server image.
+
+The line is prefixed `[manager] `, as the entrypoint's lines are `[entrypoint] `;
+the prefix lives in `games/acevo_log.py`, which is where the reader lives. It goes
+in at the server's end of the pipe, so the log filter sees it as ordinary output
+and keeps it. The filter is not the only thing that could mistake it: a
+leaderboard block takes every unprefixed line as part of itself, and the warning
+can land in the middle of one, so `AcEvoRoster.feed()` drops it by name. Outside
+a block, lines without the log prefix are ignored anyway.
+
+It can also land in the middle of one of the server's own lines: a pipe write of
+up to 4 KiB is atomic, and the server's 8 KB payloads are not, so the warning can
+divide one. That costs a garbled line in the log and nothing else.
+
+Nothing about the server reaches the shell `announce()` runs -- not even its name,
+which is whatever was typed and could break the command or be expanded inside the
+container -- so the one failure that would name it, a container from an older
+image with no pipe, is raised in Python from the command's exit code.
+
+`{minutes}` in the message is what is actually left, not the lead the schedule
+asked for: a manager that starts inside the lead window would otherwise overstate
+it. Messages are flattened to one printable line before they are stored
+(`instances.one_line`), because a newline in a log line forges another one.
+
+### Time zones
+
+A schedule stores wall-clock times and the name of the zone they are read in, so
+the same number means a different moment on every server; an empty zone is the
+manager's own, `TZ` (UTC by default, set in `docker-compose.yml`). The manager
+keeps one clock and converts, so two servers set to the same hour in different
+zones restart an hour apart, and daylight saving needs nothing from anyone.
+
+Server *containers* stay on UTC whatever `TZ` says: `acevo_log.py` reads their
+log timestamps as UTC.
+
+Two hours a year are awkward, and both are resolved rather than refused:
+
+* a time inside the spring-forward gap (29 March 2026, 02:00-02:59 in Amsterdam)
+  does not exist. It resolves to a real instant, which is an hour later locally;
+* a time inside the fall-back hour (25 October 2026) happens twice, and the
+  first is taken.
+
+Anything else is exact on both days. `tests/test_schedule.py` pins all four
+against the real 2026 dates.
+
+One trap worth knowing: a `datetime` built with a zone from a time that does not
+exist does not compare reliably -- `==` says no to an instant it names, while
+`<=` says yes. Every instant computed here therefore goes back through
+`astimezone(timezone.utc)` before it is kept, so every comparison the scheduler
+makes is between plain UTC datetimes.
+
+### The card
+
+The edit page's Scheduled restart card saves with the rest of the form, behind a
+`restart_present` marker so a form from elsewhere cannot clear a schedule by
+omitting it. The zone field suggests IANA names from the manager's own tzdata and
+re-renders a hint as it is typed (`/edit/zone-hint`), which says what the zone
+resolves to or that it is not one.
+
+Each card shows `Restarts 04:00 Europe/Amsterdam · in 5 h 12 min` in
+`_status.html`, so the existing 5 s poll keeps it current and the countdown costs
+no calls of its own. Only a running server shows it: the schedule says nothing
+about starting one, so a stopped server's card would be counting down to
+something that will not happen.
 
 ## Server networking
 

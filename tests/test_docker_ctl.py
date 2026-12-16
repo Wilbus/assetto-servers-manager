@@ -3,11 +3,13 @@ with, why a container must be recreated, and reading its start time."""
 
 from __future__ import annotations
 
+import shlex
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
 from docker.errors import APIError
+from docker.models.containers import ExecResult
 from requests.exceptions import ReadTimeout
 
 from app.docker_ctl import (
@@ -213,3 +215,95 @@ def test_a_failed_recreate_is_a_docker_error(services, new_instance, action,
     controller.find = lambda _instance: old
     with pytest.raises(DockerError, match=str(error)):
         controller.create(inst, recreate=True)
+
+
+# -- announcing ------------------------------------------------------------------ #
+
+
+def announcing(settings, *, exit_code: int = 0, stdout: bytes = b"",
+               stderr: bytes = b"", exists: bool = True):
+    """A controller whose container records what it was asked to exec.
+
+    The result is docker-py's own ExecResult, so a test cannot pass against a
+    stand-in that has drifted from the real one -- it has exit_code and output,
+    and with demux output is the (stdout, stderr) pair.
+    """
+    calls: list = []
+
+    def exec_run(command, **kwargs):
+        calls.append((command, kwargs))
+        return ExecResult(exit_code, (stdout, stderr))
+
+    box = SimpleNamespace(exec_run=exec_run) if exists else None
+    controller = DockerController(settings, store=None)
+    controller.find = lambda _instance: box
+    return controller, calls
+
+
+def test_a_line_goes_into_the_container_log_through_the_entrypoints_pipe(settings) -> None:
+    """The pipe the entrypoint reads the server's output through is the one place
+    a line can be added to a running server's log from outside it."""
+    controller, calls = announcing(settings)
+    controller.announce(instance(), "Scheduled restart in 5 minutes.")
+
+    (command, kwargs), = calls
+    assert command[:3] == ["timeout", "10", "sh"]
+    assert kwargs["demux"] is True
+    # The pipe is checked for first: on a container from an older image there is
+    # nothing there, and `>` would create an ordinary file and call it a success.
+    assert command[4] == ("[ -p /tmp/acevo-server-output ] || exit 3; "
+                          "printf '%s\\n' 'Scheduled restart in 5 minutes.' "
+                          "> /tmp/acevo-server-output")
+    # Written as the user the pipe belongs to: the kernel will not let another
+    # user write into /tmp's files, root included.
+    assert kwargs["user"] == str(settings.server_uid)
+
+
+def test_a_server_name_never_reaches_the_shell(settings) -> None:
+    """A name is typed by a user. `Ann "Quick` must not break the command, and
+    `$HOME` in one must not be expanded inside the server, so the name is not in
+    the command at all: the failure that would mention it is raised here."""
+    controller, calls = announcing(settings)
+    controller.announce(Instance(id="x", name='Ann "Quick $HOME `id`',
+                                 created=""), "hello")
+
+    (command, _), = calls
+    assert "Ann" not in " ".join(command)
+    assert "$HOME" not in command[4] and "`" not in command[4]
+
+
+def test_a_message_cannot_run_a_second_command(settings) -> None:
+    line = "Back in 5 minutes; and again"
+    controller, calls = announcing(settings)
+    controller.announce(instance(), line)
+
+    assert shlex.quote(line) in calls[0][0][4]
+    assert f" {line} " not in calls[0][0][4]
+
+
+def test_a_container_without_the_pipe_is_told_what_to_do(settings) -> None:
+    controller, _ = announcing(settings, exit_code=3)
+    with pytest.raises(DockerError,
+                       match="Restart it to pick up the new server image"):
+        controller.announce(instance(), "hello")
+
+
+def test_a_container_that_is_silent_about_failing_still_says_something(settings) -> None:
+    controller, _ = announcing(settings, exit_code=1, stderr=b"sh: not found")
+    with pytest.raises(DockerError, match="sh: not found"):
+        controller.announce(instance(), "hello")
+
+
+def test_a_write_nobody_took_says_who_did_not(settings) -> None:
+    """`timeout` exits 124 when nothing read the pipe, and says nothing itself:
+    "(no output)" would leave an administrator guessing."""
+    controller, _ = announcing(settings, exit_code=124)
+    with pytest.raises(DockerError, match="nothing read its log for 10 seconds"):
+        controller.announce(instance(), "hello")
+
+
+def test_announcing_to_a_server_that_is_not_running_says_so(settings) -> None:
+    controller, calls = announcing(settings, exists=False)
+    with pytest.raises(DockerError, match="no container"):
+        controller.announce(instance(), "hello")
+    assert calls == []

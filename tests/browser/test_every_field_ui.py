@@ -65,6 +65,14 @@ COMMON = {
     "Debug.CrashDumps": (True, False),
     "Debug.WineDebug": ("errors", "exceptions"),
     "Debug.KeepAllMessages": (True, False),
+    # The schedule is the manager's own, not the game's, so it is here too. Times
+    # are typed already normalised and sorted, which is what comes back.
+    "restart_enabled": (True, False),
+    "restart_times": ("04:00", "05:30, 06:15"),
+    "restart_zone": ("Europe/Amsterdam", "UTC"),
+    "restart_warn_minutes": (10, 30),
+    "restart_message": ("Back in a moment", "Back in {minutes} minutes"),
+    **{f"restart_days.{day}": (True, False) for day in range(7)},
     # One level per log channel. Unsaved, gameplay and messages show Debug and every
     # other channel "default"; neighbouring channels get different levels each round.
     **{f"Debug.{acevo_args.log_level_key(channel)}": (
@@ -155,6 +163,17 @@ def stored(services, instance, name: str):
         return services.store.get(instance.id).name
     if name == "log_max_mb":
         return services.store.get(instance.id).log_max_mb
+    if name.startswith("restart_"):
+        schedule = services.store.get(instance.id).restart_schedule
+        if name == "restart_enabled":
+            return schedule.enabled
+        if name == "restart_times":
+            return ", ".join(schedule.times)
+        if name == "restart_warn_minutes":
+            return schedule.warn_minutes
+        if name.startswith("restart_days."):
+            return int(name.rpartition(".")[2]) in schedule.days
+        return getattr(schedule, name.removeprefix("restart_"))
     if name in LOG_FIELDS:  # a level left at its default is not stored
         return acevo_args.log_levels(cfg)[LOG_FIELDS[name]]
     if name.startswith(("car:", "ballast.", "restrictor.")):

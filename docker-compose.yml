@@ -38,6 +38,10 @@ services:
       BLOCK_SERVER_CLIENTS: ${BLOCK_SERVER_CLIENTS:-}
       DATA_DIR: /data
       LIBRARY_DIR: /library
+      # The manager's time zone: the default for a server whose scheduled restart
+      # does not name one. Servers themselves stay on UTC, so their log timestamps
+      # keep meaning what the log parser assumes.
+      TZ: ${TZ:-UTC}
       # Host paths: the manager creates *sibling* containers on the host daemon,
       # so every bind source it declares must be a path as the host sees it.
       HOST_DATA_DIR: ${PWD}/data
