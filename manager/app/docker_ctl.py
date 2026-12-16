@@ -41,6 +41,11 @@ LOG_FILES = 5
 # password. This is its switch for leaving the user out.
 NO_SUDO = "USER_SUDO=no"
 
+# The bridge driver's switch for traffic between containers on one network. Off,
+# a server can reach neither its neighbours nor anything else on the daemon's
+# default bridge.
+ICC_OPTION = "com.docker.network.bridge.enable_icc"
+
 
 def log_config(instance: Instance) -> dict[str, str]:
     """json-file options capping an instance's container log at its log_max_mb.
@@ -124,6 +129,7 @@ class DockerController:
         self.settings = settings
         self.store = store
         self._client: docker.DockerClient | None = None
+        self._network_lock = threading.Lock()
 
     @property
     def client(self) -> docker.DockerClient:
@@ -138,6 +144,11 @@ class DockerController:
 
     def container_name(self, instance: Instance) -> str:
         return f"{self.settings.container_prefix}-{instance.id}"
+
+    @property
+    def network_name(self) -> str:
+        """The bridge every server is on, by itself: see ensure_network()."""
+        return f"{self.settings.container_prefix}-servers"
 
     # -- inspection ----------------------------------------------------------
 
@@ -182,6 +193,41 @@ class DockerController:
 
     # -- lifecycle -----------------------------------------------------------
 
+    def ensure_network(self) -> None:
+        """Create the servers' network if it is missing.
+
+        A network of their own, rather than the daemon's default bridge, keeps
+        them away from whatever else runs on that (Portainer, say), and with
+        inter-container traffic off they cannot reach each other either. Both
+        are fixed when a network is created, so one that exists without them is
+        refused rather than used.
+        """
+        name = self.network_name
+        with self._network_lock:
+            try:
+                try:
+                    network = self.client.networks.get(name)
+                except NotFound:
+                    try:
+                        self.client.networks.create(
+                            name, driver="bridge", options={ICC_OPTION: "false"},
+                            labels={LABEL_MANAGED: "1"})
+                        return
+                    except APIError as exc:
+                        if exc.status_code != 409:
+                            raise
+                        # Made since the lookup, by someone else.
+                        network = self.client.networks.get(name)
+            except DAEMON_ERRORS as exc:
+                raise DockerError(_explain(exc)) from exc
+        attrs = network.attrs or {}
+        options = attrs.get("Options") or {}
+        if attrs.get("Driver") != "bridge" or options.get(ICC_OPTION) != "false":
+            raise DockerError(
+                f"Docker network {name!r} already exists, but lets containers on "
+                "it reach each other. Stop the containers using it and run "
+                f"`docker network rm {name}`; the manager recreates it.")
+
     def create(self, instance: Instance, recreate: bool = False):
         existing = self.find(instance)
         if existing is not None:
@@ -203,6 +249,7 @@ class DockerController:
         image = self.settings.server_image
 
         ports = published_ports(self.store.load_config(instance))
+        self.ensure_network()
 
         try:
             return self.client.containers.create(
@@ -213,8 +260,9 @@ class DockerController:
                 # Not no-new-privileges: under snap Docker with AppArmor, a
                 # container with it cannot execute anything.
                 environment=["GAME_DIR=" + host_game_dir, NO_SUDO],
-                # Docker's default bridge: the server has its own network
-                # stack, so it cannot reach the host's localhost.
+                # Its own network stack, so it cannot reach the host's
+                # localhost, on a bridge shared with no other kind of container.
+                network=self.network_name,
                 ports=ports,
                 volumes={
                     self.store.host_library(instance): {
@@ -335,6 +383,8 @@ class DockerController:
 
         if host_config.get("NetworkMode") == "host":
             return "it uses host networking"
+        if host_config.get("NetworkMode") != self.network_name:
+            return "it is not on the isolated server network"
 
         try:
             wanted = published_ports(self.store.load_config(instance))

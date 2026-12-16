@@ -496,10 +496,20 @@ JavaScript disabled through Playwright still parses `<noscript>` as if scripts r
 
 ## Server networking
 
-Each server container is on Docker's default bridge with `TcpPort`, `UdpPort` and
-`HttpPort` published under the same numbers, so it cannot reach the host's
-localhost. Publishing is fixed at create time, so `_stale` recreates a container
-whose ports differ from its config.
+Each server container is on the `acevo-servers` bridge (`<CONTAINER_PREFIX>-servers`)
+with `TcpPort`, `UdpPort` and `HttpPort` published under the same numbers, so it
+cannot reach the host's localhost. Publishing is fixed at create time, so `_stale`
+recreates a container whose ports differ from its config.
+
+`ensure_network` creates that network on first use with
+`com.docker.network.bridge.enable_icc=false`, which drops traffic between containers
+on it. The servers therefore share a bridge with nothing else and cannot reach each
+other. On the default bridge they could reach every other container on it directly,
+unpublished ports included (Portainer's plain-HTTP 9000 on this host). Both are
+fixed when a network is created, so a same-named network without them is refused,
+not used. A container on any other network is one of `_stale`'s reasons. Neither
+setting stops a server reaching the host's published ports through its gateway: the
+player-count probe relies on that, by way of the published `HttpPort`.
 
 Servers used host networking before, because with `docker run -p` the AC EVO
 backend's UDP probe failed: it sent a shutdown command about 2 s after the server

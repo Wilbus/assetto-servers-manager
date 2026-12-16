@@ -39,7 +39,7 @@ def bindings(ports: dict[str, int]) -> dict:
             for key, port in ports.items()}
 
 
-def container(logging: dict | None = None, *, network_mode: str = "bridge",
+def container(logging: dict | None = None, *, network_mode: str = "acevo-servers",
               ports: dict[str, int] = PORTS,
               image: str = StubDockerClient.IMAGE, mods: bool = True,
               sudo: bool = False):
@@ -109,6 +109,8 @@ def test_each_reason_is_named(settings) -> None:
         "it uses host networking"
     assert recreate_reason(settings, container(sudo=True), instance()) == \
         "it lets the game use sudo"
+    assert recreate_reason(settings, container(network_mode="bridge"),
+                           instance()) == "it is not on the isolated server network"
     old = container(ports={**PORTS, "9700/udp": 9701})
     assert recreate_reason(settings, old, instance()) == "its ports changed"
 
@@ -129,6 +131,7 @@ def test_containers_are_created_with_published_ports_and_the_log_cap(services, n
     assert logging["Config"] == {"max-size": "3m", "max-file": "5"}
     # Its own network stack, with the config's ports published one to one.
     assert "network_mode" not in client.created
+    assert client.created["network"] == "acevo-servers"
     server = services.store.load_config(inst)["Server"]
     assert client.created["ports"] == {
         f"{server['TcpPort']}/tcp": server["TcpPort"],
@@ -136,6 +139,36 @@ def test_containers_are_created_with_published_ports_and_the_log_cap(services, n
         f"{server['HttpPort']}/tcp": server["HttpPort"]}
     assert client.created["environment"] == [
         f"GAME_DIR={services.store.host_game_dir(inst)}", "USER_SUDO=no"]
+
+
+def test_the_server_network_is_created_isolated_and_once(services,
+                                                       new_instance) -> None:
+    client = StubDockerClient()
+    controller = DockerController(services.settings, services.store)
+    controller._client = client
+    controller.create(new_instance())
+    controller.create(new_instance())
+    network = client.network_attrs["acevo-servers"]
+    assert network["Driver"] == "bridge"
+    assert network["Options"] == {"com.docker.network.bridge.enable_icc": "false"}
+    assert network["Labels"] == {"acevo.managed": "1"}
+
+
+@pytest.mark.parametrize("attrs", [
+    {"Driver": "bridge", "Options": {}},     # made by hand: containers can talk
+    {"Driver": "bridge",
+     "Options": {"com.docker.network.bridge.enable_icc": "true"}},
+    {"Driver": "overlay",
+     "Options": {"com.docker.network.bridge.enable_icc": "false"}},
+])
+def test_an_existing_network_that_is_not_isolated_is_refused(services, new_instance,
+                                                             attrs) -> None:
+    client = StubDockerClient(networks={"acevo-servers": attrs})
+    controller = DockerController(services.settings, services.store)
+    controller._client = client
+    with pytest.raises(DockerError, match="docker network rm acevo-servers"):
+        controller.create(new_instance())
+    assert client.created == {}
 
 
 @pytest.mark.parametrize("value, expected", [

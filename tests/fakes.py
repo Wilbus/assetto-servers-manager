@@ -175,12 +175,17 @@ class StubDockerClient:
 
     IMAGE = "sha256:current"
 
-    def __init__(self, rows=(), image_id: str | None = IMAGE) -> None:
+    def __init__(self, rows=(), image_id: str | None = IMAGE,
+                 networks: dict[str, dict] | None = None) -> None:
         self.rows = rows
         self.image_id = image_id
         self.created: dict = {}
         self.containers = self
         self.images = SimpleNamespace(get=self._image)
+        # Network name -> its inspect attrs; create() adds to it.
+        self.network_attrs: dict[str, dict] = dict(networks or {})
+        self.networks = SimpleNamespace(get=self._network,
+                                        create=self._create_network)
 
     def list(self, all=False, sparse=False, filters=None):
         assert all and sparse, "statuses() must be one cheap list call"
@@ -192,6 +197,18 @@ class StubDockerClient:
     def create(self, **kwargs):
         self.created = kwargs
         return SimpleNamespace(**kwargs)
+
+    def _network(self, name):
+        if name not in self.network_attrs:
+            raise NotFound(name)
+        return SimpleNamespace(attrs=self.network_attrs[name])
+
+    def _create_network(self, name, driver=None, options=None, labels=None):
+        assert name not in self.network_attrs, "networks are created once"
+        self.network_attrs[name] = {"Name": name, "Driver": driver,
+                                    "Options": options or {},
+                                    "Labels": labels or {}}
+        return self._network(name)
 
     def _image(self, _name):
         if self.image_id is None:

@@ -188,11 +188,11 @@ The manager mounts `/var/run/docker.sock`, which is **root-equivalent on the
 host**. Keep `MANAGER_BIND=127.0.0.1`, or put a reverse proxy with TLS in front.
 Do not expose it to the internet on the strength of the admin password alone.
 
-Game servers cannot reach the host's localhost. They can reach your network, and
-anything on this host that listens on its network address or on all interfaces,
-including the manager if `MANAGER_BIND` is set that way. Their published ports are
-open even if `ufw` blocks them. The game runs as an unprivileged user that cannot
-use `sudo`.
+Game servers cannot reach the host's localhost, each other, or other containers
+on this machine. They can reach your network, and anything on this host that
+listens on its network address or on all interfaces, including the manager if
+`MANAGER_BIND` is set that way. Their published ports are open even if `ufw` blocks
+them. The game runs as an unprivileged user that cannot use `sudo`.
 
 If `MANAGER_BIND` is your LAN address, set `BLOCK_SERVER_CLIENTS=yes` in `.env` and
 run `docker compose up -d` to make the manager refuse game servers. The GUI still
