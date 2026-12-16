@@ -3,6 +3,9 @@
 -r manager/requirements.txt
 pytest==8.3.4
 httpx==0.28.1
-playwright==1.49.1
-pytest-playwright==0.6.2
+# playwright 1.49 pins greenlet==3.1.1, which does not compile against Python
+# 3.14's C API and ships no Ubuntu 26.04 browser builds. 1.66 supports both
+# (and Python 3.10-3.14); pytest-playwright moves with it.
+playwright==1.66.0
+pytest-playwright==0.10.0
 ruff==0.8.6
