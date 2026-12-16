@@ -137,6 +137,92 @@
     subtree: true, childList: true, attributes: true, attributeFilter: ['data-dirty'],
   });
 
+  // -- edit-form card collapse -----------------------------------------------
+  //
+  // Every card on the edit form collapses to its heading. The state is
+  // remembered per server in sessionStorage and re-applied after every swap:
+  // the mode/track fragment and a save both replace the cards, and the fresh
+  // markup always renders expanded, so without the re-apply the state would be
+  // lost exactly when it matters.
+  //
+  // Collapsing hides the body with CSS display:none and nothing is removed or
+  // disabled: a field the POST does not carry reads as unset, and a missing
+  // checkbox reads as false, so a collapsed card that dropped its fields would
+  // quietly flip settings off on the next save. display:none also takes them
+  // out of the tab order, which visibility:hidden or opacity:0 would not.
+
+  const COLLAPSE_PREFIX = 'acevo:edit-collapse:';
+  let collapseState = {};        // collapse key -> true when collapsed
+  let collapseStoreKey = null;   // sessionStorage key, null away from the form
+
+  function loadCollapseState() {
+    const page = document.getElementById('edit-page');
+    const scope = page && page.dataset.collapseScope;
+    collapseStoreKey = scope ? COLLAPSE_PREFIX + scope : null;
+    if (!collapseStoreKey) return;
+    try {
+      const raw = window.sessionStorage.getItem(collapseStoreKey);
+      collapseState = raw ? JSON.parse(raw) : {};
+    } catch (e) {
+      collapseState = {};  // storage refused or unreadable: everything expanded
+    }
+  }
+
+  function saveCollapseState() {
+    if (!collapseStoreKey) return;
+    try {
+      window.sessionStorage.setItem(collapseStoreKey, JSON.stringify(collapseState));
+    } catch (e) {
+      // Storage refused: the state lives for this page load only.
+    }
+  }
+
+  function applyCollapse(cards) {
+    cards.forEach(function (card) {
+      const collapsed = !!collapseState[card.dataset.collapseKey];
+      card.classList.toggle('collapsed', collapsed);
+      const toggle = card.querySelector('[data-collapse-toggle]');
+      if (!toggle) return;
+      const heading = card.querySelector('h2');
+      const name = heading ? heading.textContent.trim() : 'card';
+      toggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+      toggle.setAttribute('aria-label', (collapsed ? 'Expand ' : 'Collapse ') + name);
+      toggle.title = collapsed ? 'Expand' : 'Collapse';
+    });
+  }
+
+  function collapseCards(root) {
+    applyCollapse(Array.from(root.querySelectorAll('[data-collapse-key]')));
+  }
+
+  loadCollapseState();
+  collapseCards(document);
+
+  // The toggle is a <button type="button">, so this never submits the form; the
+  // form's input/change listeners are what mark it dirty, and a click fires
+  // neither. Collapsing is not an edit.
+  document.addEventListener('click', function (event) {
+    const toggle = event.target.closest('[data-collapse-toggle]');
+    if (!toggle) return;
+    const card = toggle.closest('[data-collapse-key]');
+    if (!card) return;
+    const key = card.dataset.collapseKey;
+    if (collapseState[key]) delete collapseState[key];
+    else collapseState[key] = true;
+    saveCollapseState();
+    applyCollapse([card]);
+  });
+
+  // Swapped-in markup renders expanded, so re-apply what is stored. The guard
+  // keeps swaps that carry no cards -- the 5 s status poll, the zone hint, the
+  // players list -- from doing anything. An outerHTML swap can hand back the
+  // element htmx just replaced, so re-apply from the document if it is detached.
+  document.addEventListener('htmx:afterSwap', function (event) {
+    const target = event.detail.target;
+    if (!target || !target.querySelector('[data-collapse-key]')) return;
+    collapseCards(target.isConnected ? target : document);
+  });
+
   // -- Alpine components ----------------------------------------------------
 
   document.addEventListener('alpine:init', function () {

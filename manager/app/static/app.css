@@ -185,6 +185,26 @@ h1, h2, h3 { line-height: 1.25; letter-spacing: -0.01em; }
 }
 .card-head h2 { margin-bottom: 0.6rem; }
 
+/* The edit form's cards collapse to their heading; app.js remembers the state
+   per server. Collapsing hides the body with display:none -- the fields stay in
+   the form and out of the tab order, because a field the POST does not carry
+   reads as unset and a missing checkbox as false. Nothing else animates but the
+   chevron's turn. */
+.card.collapsed .card-body { display: none; }
+/* These cards were a bare .card > h2 at 0.85rem; wrapped in a card-head they
+   would otherwise pick up the tighter 0.6rem and pull their content up. Restore
+   the roomier gap so nothing shifts. The Cars card keeps the 0.6rem card-head
+   gap it has always used (and so do the mods and steam pages). */
+#edit-form .card:not([data-collapse-key="cars"]) .card-head h2 { margin-bottom: 0.85rem; }
+#edit-form .card.collapsed .card-head h2 { margin-bottom: 0; }
+.card-toggle {
+  margin-left: auto;
+  align-self: center;
+  padding: 0.4rem;
+}
+.card-toggle .icon { transition: transform 0.12s; }
+.card.collapsed .card-toggle .icon { transform: rotate(-90deg); }
+
 .card-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 370px), 1fr));

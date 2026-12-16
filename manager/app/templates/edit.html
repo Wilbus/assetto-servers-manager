@@ -1,8 +1,8 @@
 {% extends "base.html" %}
-{% from "components/ui.html" import icon, spinner, poll_trigger, field as render_field %}
+{% from "components/ui.html" import icon, spinner, poll_trigger, field as render_field, card %}
 {% block title %}{{ instance.name }}{% endblock %}
 {% block content %}
-<div id="edit-page">
+<div id="edit-page" data-collapse-scope="{{ instance.id }}">
   <div class="page-head">
     <div>
       <a class="back-link" href="/">{{ icon('back') }} Servers</a>
@@ -58,8 +58,7 @@
        cannot clear one by leaving it out. #}
     <input type="hidden" name="restart_present" value="1">
 
-    <section class="card">
-      <h2>Instance</h2>
+    {% call card("Instance", "instance") %}
       <div class="form-grid">
         <div class="field">
           <label for="display_name">Display name</label>
@@ -79,9 +78,9 @@
             log.</p>
         </div>
       </div>
-    </section>
+    {% endcall %}
 
-    <section class="card" data-testid="restart-schedule">
+    {% call card("Scheduled restart", "restart", testid="restart-schedule") %}
       {% set sched = instance.restart_schedule %}
       {% set typed = instance_form or {} %}
       {# A rejected save shows what was typed; otherwise the saved schedule. #}
@@ -96,7 +95,6 @@
                                  "1" if sched.enabled else "0") == "1" %}
       {% set hint_text, hint_bad = zone_hint_for(zone_value) %}
 
-      <h2>Scheduled restart</h2>
       <p class="hint section-hint">Restart this server at these times. It takes
         effect while the manager is running; a server that is stopped is left
         stopped. The warning is written to the server's log — the game has no way
@@ -165,15 +163,11 @@
           <p class="hint">None ticked means every day.</p>
         </div>
       </div>
-    </section>
+    {% endcall %}
 
     {% include "edit_mode_fragment.html" %}
 
-    <section class="card" x-data="carTable" data-testid="cars">
-      <div class="card-head">
-        <h2>Cars</h2>
-        <span class="muted small" data-testid="car-count" x-text="summary"></span>
-      </div>
+    {% call card("Cars", "cars", testid="cars", xdata="carTable", head='<span class="muted small" data-testid="car-count" x-text="summary"></span>') %}
       {% if not cars %}
         <p class="muted">No car list available — the game is not installed in this
           instance's library.</p>
@@ -220,21 +214,19 @@
           </table>
         </div>
       {% endif %}
-    </section>
+    {% endcall %}
 
-    <section class="card" data-section="Debug">
-      <h2>Debug</h2>
+    {% call card("Debug", "debug", section="Debug") %}
       <div class="form-grid">
         {% for field in fields if field.section == "Debug" %}
           {{ render_field(field, get(cfg, field.path)) }}
         {% endfor %}
       </div>
-    </section>
+    {% endcall %}
 
     {% set log_fields = fields | selectattr("section", "equalto", "Logging") | list %}
     {% if log_fields %}
-      <section class="card" data-section="Logging" data-testid="log-levels">
-        <h2>Log levels</h2>
+      {% call card("Log levels", "logging", section="Logging", testid="log-levels") %}
         <p class="hint section-hint">Each channel of the server's log has its own level;
           "Server default" leaves it as the server ships it. Trace can write gigabytes
           and may cause lag: raise the log size limit first. Takes effect on the next
@@ -246,7 +238,7 @@
                                    else get(cfg, field.path)) }}
           {% endfor %}
         </div>
-      </section>
+      {% endcall %}
     {% endif %}
 
     <div class="sticky-actions">

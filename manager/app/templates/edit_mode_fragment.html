@@ -2,11 +2,10 @@
    table. Everything here depends on the game mode or the selected track, so when
    either changes HTMX swaps this whole block in place from /edit/mode-fragment
    rather than waiting for a save. #}
-{% from "components/ui.html" import field as render_field, session_row %}
+{% from "components/ui.html" import field as render_field, session_row, card %}
 <div id="mode-dependent">
   {% for section in sections %}
-  <section class="card" data-section="{{ section }}">
-    <h2>{{ section }}</h2>
+  {% call card(section, section | lower, section=section) %}
     <div class="form-grid">
       {% for field in fields if field.section == section %}
         {{ render_field(field, get(cfg, field.path)) }}
@@ -48,12 +47,11 @@
         <input type="hidden" name="freeroam_present" value="1">
       {% endif %}
     </div>
-  </section>
+  {% endcall %}
   {% endfor %}
 
   {% if not freeroam %}
-  <section class="card" data-section="Sessions">
-    <h2>Sessions</h2>
+  {% call card("Sessions", "sessions", section="Sessions") %}
     <p class="hint section-hint">Only the sessions this game mode
       emits are sent to the server; the rest are kept in the file but greyed out.</p>
     <div class="table-wrap">
@@ -72,6 +70,6 @@
     </div>
     <p class="hint">A race with <em>Timed</em> unchecked uses <em>Laps</em> instead of
       <em>Length</em>.</p>
-  </section>
+  {% endcall %}
   {% endif %}
 </div>

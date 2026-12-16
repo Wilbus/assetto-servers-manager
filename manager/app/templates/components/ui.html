@@ -49,6 +49,37 @@ every {{ every }} [document.visibilityState === 'visible' && !document.querySele
 </div>
 {%- endmacro %}
 
+{# A card on the edit form: a heading with a collapse toggle, then everything
+   else wrapped in .card-body. `key` names the card: it builds the body id
+   (`card-body-<key>`), the `data-collapse-key` attribute and the sessionStorage
+   key the collapse state is remembered under. `section`, `testid` and `xdata`
+   are attributes on the <section> itself — the car table needs its x-data there,
+   where its x-ref="body" and $el.dispatchEvent live. `head` is extra markup
+   between the heading and the toggle (only the Cars card uses it, for its live
+   count); it is written by these templates and never carries user data, so it is
+   rendered unescaped.
+
+   Two rules this shape exists to enforce. The toggle is a <button type="button">:
+   a button without a type inside the edit form would submit it, so every collapse
+   click would save the server. And collapsing hides .card-body with CSS only —
+   the fields stay in the DOM and in the POST, because a field the form does not
+   carry reads as unset (and a missing checkbox as false), so a collapsed card that
+   dropped its nodes would quietly flip settings off on the next save. #}
+{% macro card(title, key, section="", testid="", xdata="", head="") -%}
+<section class="card" data-collapse-key="{{ key }}"{% if section %} data-section="{{ section }}"{% endif %}{% if testid %} data-testid="{{ testid }}"{% endif %}{% if xdata %} x-data="{{ xdata }}"{% endif %}>
+  <div class="card-head">
+    <h2>{{ title }}</h2>
+    {% if head %}{{ head | safe }}{% endif %}
+    <button type="button" class="btn btn-ghost btn-sm card-toggle" data-collapse-toggle
+            aria-controls="card-body-{{ key }}" aria-expanded="true"
+            aria-label="Collapse {{ title }}" title="Collapse">{{ icon('chevron') }}</button>
+  </div>
+  <div class="card-body" id="card-body-{{ key }}">
+{{ caller() }}
+  </div>
+</section>
+{%- endmacro %}
+
 {# One scalar config field, rendered from its acevo.Field description. #}
 {% macro field(field, value) -%}
 {% if value is none and field.default is not none %}{% set value = field.default %}{% endif %}

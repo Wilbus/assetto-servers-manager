@@ -19,7 +19,9 @@ Then open the GUI (`http://127.0.0.1:8080` by default), and use **Steam → Inst
 if the game is not already in your library.
 
 After editing a server, **Save**, then **Restart** to apply the change. Restarting
-the manager does not disturb running servers.
+the manager does not disturb running servers. Each box on the edit page collapses
+to its heading with the button in its corner, and nothing you collapse is left out
+of a save.
 
 ### The Steam library
 

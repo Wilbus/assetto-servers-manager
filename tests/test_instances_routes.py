@@ -8,6 +8,7 @@ and a stub game server, so it needs neither the real game nor a daemon.
 from __future__ import annotations
 
 import json
+import re
 import socket
 import threading
 
@@ -120,6 +121,23 @@ def test_edit_form_renders_the_catalog(client, created) -> None:
     assert "Abarth 695 Biposto" in r.text
     assert "Circuit Of The Americas" in r.text
     assert r.text.count('class="inactive"') == 3  # practice greys out the rest
+
+
+def test_every_edit_card_carries_a_collapse_toggle(client, created) -> None:
+    """The collapse markup is rendered server-side, so with JavaScript off every
+    card is expanded and savable: one toggle per card, each pointing at a body id
+    that is on the page, and nothing collapsed."""
+    html = client.get(f"/instances/{created.id}/edit").text
+    keys = re.findall(r'data-collapse-key="([^"]+)"', html)
+    # A fresh instance is in practice mode: no Freeroam card.
+    assert set(keys) == {"instance", "restart", "server", "event", "sessions",
+                         "cars", "debug", "logging"}
+    for key in keys:
+        assert html.count(f'data-collapse-key="{key}"') == 1
+        assert html.count(f'aria-controls="card-body-{key}"') == 1
+        assert html.count(f'id="card-body-{key}"') == 1
+    assert html.count('aria-expanded="true"') == len(keys)
+    assert 'class="card collapsed"' not in html
 
 
 def test_unknown_instance_is_a_404_page(client) -> None:
