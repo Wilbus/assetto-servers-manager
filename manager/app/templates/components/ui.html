@@ -8,9 +8,9 @@
 {% macro spinner() -%}<span class="spinner" aria-hidden="true"></span>{%- endmacro %}
 
 {# hx-trigger for a live view: every 5 s, paused while the tab is hidden or an
-   action is in flight. #}
-{% macro poll_trigger() -%}
-every 5s [document.visibilityState === 'visible' && !document.querySelector('.htmx-request')]
+   action is in flight. `also` adds a condition, with `this` the polling element. #}
+{% macro poll_trigger(every="5s", also="") -%}
+every {{ every }} [document.visibilityState === 'visible' && !document.querySelector('.htmx-request'){% if also %} && {{ also }}{% endif %}]
 {%- endmacro %}
 
 {# A POST button that works with or without JavaScript. With HTMX the response

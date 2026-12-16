@@ -1,0 +1,32 @@
+{# The header both tabs of the Players dialog share: whose server, how many are on
+   it, the tabs, and (in the dialog only) the close button. Needs `instance`, `row`
+   and `tab`, the one showing.
+
+   A tab is a link, so it also works as a page without JavaScript. With it, the
+   tab swaps the whole panel it is in for the other tab's: only the tab on screen
+   exists, so only it polls. A click aborts the panel's own poll if one is in
+   flight (hx-sync): that poll would otherwise land first, and leave the click's
+   answer with nothing on the page to replace. #}
+{% from "components/ui.html" import icon %}
+<header class="players-head">
+  <div>
+    <h2>{{ instance.name }}</h2>
+    <p class="players small" data-testid="players-count">
+      {% if row.running %}{{ icon('users') }}<span>{{ row.players_label }} connected</span>
+      {% else %}<span>Not running</span>{% endif %}
+    </p>
+  </div>
+  <form method="dialog" class="players-close">
+    <button class="btn btn-ghost btn-sm" aria-label="Close"
+            data-testid="players-close">{{ icon('x') }}</button>
+  </form>
+</header>
+<nav class="tabs" aria-label="Players views">
+  {% for key, label in [("players", "Players"), ("history", "History")] %}
+    {% set url = "/instances/" ~ instance.id ~ "/" ~ key %}
+    <a href="{{ url }}" hx-get="{{ url }}" hx-target="closest .players-panel"
+       hx-swap="outerHTML" hx-sync="closest .players-panel:replace"
+       data-testid="tab-{{ key }}"
+       {% if key == tab %}aria-current="true"{% endif %}>{{ label }}</a>
+  {% endfor %}
+</nav>

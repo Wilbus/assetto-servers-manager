@@ -22,7 +22,9 @@ from .instances import InstanceError, InstanceNotFound, InstanceStore
 from .mods import ModError
 from .routes import ROUTERS
 from .services import Services
+from .services import history as player_history
 from .services.avatars import SteamAvatars
+from .services.history import HistoryRecorder, PlayerHistory
 from .services.instances import InstanceService
 from .services.mods import ModService
 from .services.players import PlayerProbe
@@ -38,7 +40,8 @@ def build_services(settings: Settings, *, docker: DockerController | None = None
                    steam: SteamCmd | None = None,
                    players: PlayerProbe | None = None,
                    roster: RosterWatcher | None = None,
-                   avatars: SteamAvatars | None = None) -> Services:
+                   avatars: SteamAvatars | None = None,
+                   history: PlayerHistory | None = None) -> Services:
     # The mod store has to exist before the first upload or catalog read; nothing
     # else creates it, and an absent directory would silently mean "no mods".
     settings.mods_dir.mkdir(parents=True, exist_ok=True)
@@ -46,6 +49,8 @@ def build_services(settings: Settings, *, docker: DockerController | None = None
     docker = docker or DockerController(settings, store)
     players = players or PlayerProbe(settings.game_host)
     roster = roster or RosterWatcher(store, docker)
+    history = history or PlayerHistory(settings.data_dir / player_history.FILENAME)
+    instances = InstanceService(settings, store, docker, players, roster, history)
     return Services(
         settings=settings,
         auth=Auth(settings),
@@ -55,7 +60,9 @@ def build_services(settings: Settings, *, docker: DockerController | None = None
         players=players,
         roster=roster,
         avatars=avatars or SteamAvatars(api_key=settings.steam_api_key),
-        instances=InstanceService(settings, store, docker, players, roster),
+        history=history,
+        recorder=HistoryRecorder(instances, history),
+        instances=instances,
         mods=ModService(settings, store),
     )
 
@@ -65,20 +72,25 @@ def create_app(settings: Settings | None = None, *,
                steam: SteamCmd | None = None,
                players: PlayerProbe | None = None,
                roster: RosterWatcher | None = None,
-               avatars: SteamAvatars | None = None) -> FastAPI:
+               avatars: SteamAvatars | None = None,
+               history: PlayerHistory | None = None) -> FastAPI:
     services = build_services(settings or load_settings(), docker=docker,
                               steam=steam, players=players, roster=roster,
-                              avatars=avatars)
+                              avatars=avatars, history=history)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         # Follow running servers' logs for as long as the manager runs, so the
-        # Players list never depends on a log Docker may have rotated away.
+        # Players list never depends on a log Docker may have rotated away. Player
+        # counts are recorded the same way: whether or not a page is open.
         services.roster.start()
+        services.recorder.start()
         try:
             yield
         finally:
+            services.recorder.close()
             services.roster.close()
+            services.history.close()
 
     app = FastAPI(title="AC EVO Server Manager", docs_url=None, redoc_url=None,
                   openapi_url=None, lifespan=lifespan)

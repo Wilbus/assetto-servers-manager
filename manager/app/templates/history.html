@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% from "components/ui.html" import icon %}
+{% block title %}History · {{ instance.name }}{% endblock %}
+{% block scripts %}
+  <script src="{{ asset('js/history-chart.js') }}" defer></script>
+{% endblock %}
+{% block content %}
+{# The History tab as a page of its own: where the tab goes without JavaScript. #}
+<div class="page-head">
+  <div>
+    <a class="back-link" href="/">{{ icon('back') }} Servers</a>
+    <h1>Players</h1>
+    <p class="subtitle mono">{{ instance.id }}</p>
+  </div>
+</div>
+<section class="card">{% include "_history.html" %}</section>
+{% endblock %}

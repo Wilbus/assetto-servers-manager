@@ -95,6 +95,21 @@ at **Debug** (the default) or Trace; the edit page and the list warn otherwise. 
 appears 5 to 20 seconds after its driver joins, and about 3 seconds after a car
 change.
 
+### History
+
+The Players dialog's **History** tab graphs the server's player count over the last
+24 hours, 7, 30 or 90 days, or all time. Hover over the graph, or use the arrow
+keys, to read the count at any point. Times are in your browser's time zone.
+
+The manager records each running server's count once a minute, whether or not
+anyone has the page open. Stretches when the server was stopped, was not answering
+(`? / max` on its card) or the manager was down show as gaps in the graph.
+
+The history is kept for as long as the server exists, minute by minute for 90 days
+and then as each hour's peak, about 3 MB per server plus 0.2 MB a year. It is stored
+in `data/player_history.sqlite3`, survives restarts of the manager and the server,
+and is deleted with the server.
+
 ### Avatars
 
 The manager needs internet access to show drivers' Steam avatars; without it, a

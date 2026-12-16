@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from fastapi import APIRouter, Depends, Form, Request
+from fastapi import APIRouter, Depends, Form, Query, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 
 from ..auth import requires_auth
@@ -55,6 +55,17 @@ def players(request: Request, instance: InstanceDep, services: Svc):
     server list, which re-fetches it while open; a plain request gets a page."""
     view = services.instances.players_view(instance)
     template = "_players.html" if is_htmx(request) else "players.html"
+    return render(request, template, instance=instance, view=view)
+
+
+@router.get("/instances/{instance_id}/history", response_class=HTMLResponse)
+def history(request: Request, instance: InstanceDep, services: Svc,
+            range_key: str = Query("", alias="range")):
+    """The player count over time: the Players dialog's other tab. HTMX gets the
+    tab alone (its own poll, the range buttons, the tab link); a plain request
+    gets a page, where the tab links go without JavaScript."""
+    view = services.instances.history_view(instance, range_key)
+    template = "_history.html" if is_htmx(request) else "history.html"
     return render(request, template, instance=instance, view=view)
 
 

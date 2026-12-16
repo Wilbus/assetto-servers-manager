@@ -1,9 +1,13 @@
 {% extends "base.html" %}
 {% from "components/ui.html" import icon %}
 {% block title %}Players · {{ instance.name }}{% endblock %}
+{% block scripts %}
+  <script src="{{ asset('js/history-chart.js') }}" defer></script>
+{% endblock %}
 {% block content %}
 {# The Players list as a page of its own: where the card's button goes without
-   JavaScript. With it, the button opens the same list in a dialog instead. #}
+   JavaScript. With it, the button opens the same list in a dialog instead. The
+   chart script is for the History tab, which swaps in here with JavaScript. #}
 <div class="page-head">
   <div>
     <a class="back-link" href="/">{{ icon('back') }} Servers</a>

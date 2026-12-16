@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import socket
+import time
+
 from playwright.sync_api import expect
 
 from conftest import POLL_WAIT, UI
@@ -193,3 +196,125 @@ def test_players_page_without_javascript(browser, live, new_instance, docker) ->
             "The server is not running.")
     finally:
         context.close()
+
+
+# -- the History tab ---------------------------------------------------------- #
+
+
+def seed_history(services, instance) -> None:
+    """A climb to 5 players two hours ago, a gap, then 2 players now."""
+    now = int(time.time())
+    climb = now - 2 * 3600
+    for minute, players in enumerate([1, 1, 2, 3, 4, 5, 5, 3]):
+        services.history.record(climb + minute * 300, {instance.id: players})
+    services.history.record(now - 60, {instance.id: 2})
+
+
+def test_history_tab_graphs_the_player_count(signed_in, services, new_instance,
+                                             docker, game_server) -> None:
+    instance = new_instance("Practice", http_port=game_server.port)
+    docker.set_state(instance, "running")
+    seed_history(services, instance)
+    page = signed_in.goto("/")
+    signed_in.mark_page()
+    card(page, instance).get_by_test_id("players-btn").click()
+    dialog = page.get_by_test_id("players-dialog")
+    expect(dialog.get_by_test_id("tab-players")).to_have_attribute("aria-current", "true")
+
+    dialog.get_by_test_id("tab-history").click()
+    expect(dialog.get_by_test_id("tab-history")).to_have_attribute("aria-current", "true")
+    # Only the tab on screen exists, so the list is not polling behind it.
+    expect(dialog.get_by_test_id("players-list")).to_have_count(0)
+    svg = dialog.get_by_test_id("history-svg")
+    expect(svg).to_be_visible()
+    expect(dialog.get_by_test_id("history-peak")).to_have_text("5")
+    expect(svg.locator("path.line")).to_have_count(2)  # broken by the gap
+
+    # The pointer on the peak reads it out.
+    dot = svg.get_by_test_id("history-peak-dot").bounding_box()
+    page.mouse.move(dot["x"] + dot["width"] / 2, dot["y"] + dot["height"] / 2)
+    tip = dialog.get_by_test_id("history-tip")
+    expect(tip).to_be_visible()
+    expect(tip).to_contain_text("5 players")
+
+    # So do the keys: End is the latest step, Left the one before (a gap).
+    page.mouse.move(5, 5)
+    svg.focus()
+    page.keyboard.press("End")
+    expect(tip).to_contain_text("2 players")
+    page.keyboard.press("ArrowLeft")
+    expect(tip).to_contain_text("No count recorded")
+
+    dialog.get_by_test_id("range-7d").click()
+    expect(dialog.get_by_test_id("range-7d")).to_have_attribute("aria-current", "true")
+    expect(dialog.get_by_test_id("history")).to_have_attribute("data-range", "7d")
+    expect(dialog.get_by_test_id("history-svg")).to_be_visible()
+
+    dialog.get_by_test_id("tab-players").click()
+    expect(dialog.get_by_test_id("players-list")).to_be_visible()
+    expect(dialog.get_by_test_id("history")).to_have_count(0)
+
+    dialog.get_by_test_id("players-close").click()
+    expect(page.locator("#players-dialog-body > *")).to_have_count(0)
+    signed_in.assert_not_reloaded()
+
+
+def test_history_tab_says_when_nothing_is_recorded(signed_in, new_instance,
+                                                   docker) -> None:
+    instance = new_instance("Practice")
+    docker.set_state(instance, "exited")
+    page = signed_in.goto("/")
+    card(page, instance).get_by_test_id("players-btn").click()
+    dialog = page.get_by_test_id("players-dialog")
+    dialog.get_by_test_id("tab-history").click()
+    expect(dialog.get_by_test_id("history-empty")).to_contain_text(
+        "No player counts recorded in this period.")
+    expect(dialog.get_by_test_id("history-chart")).to_have_count(0)
+
+
+def test_history_page_without_javascript(browser, live, services, new_instance,
+                                         docker) -> None:
+    instance = new_instance("Practice")
+    docker.set_state(instance, "exited")
+    seed_history(services, instance)
+    context = browser.new_context(java_script_enabled=False)
+    try:
+        page = UI(context.new_page(), live.url).login()
+        page.goto(live.url + f"/instances/{instance.id}/players")
+        page.get_by_test_id("tab-history").click()
+        expect(page).to_have_url(live.url + f"/instances/{instance.id}/history")
+        expect(page.get_by_test_id("history-peak")).to_have_text("5")
+        # Not drawn. (Chromium still parses <noscript> as if scripts ran, so its
+        # line cannot be checked here.)
+        expect(page.get_by_test_id("history-chart")).to_be_attached()
+        expect(page.get_by_test_id("history-svg")).to_have_count(0)
+        page.get_by_test_id("range-7d").click()
+        expect(page).to_have_url(live.url + f"/instances/{instance.id}/history?range=7d")
+        page.get_by_test_id("tab-players").click()
+        expect(page).to_have_url(live.url + f"/instances/{instance.id}/players")
+    finally:
+        context.close()
+
+
+def test_a_tab_click_during_a_refresh_is_not_lost(signed_in, new_instance,
+                                                  docker) -> None:
+    # A port that takes connections and never answers: every refresh waits out
+    # the count's one-second timeout, as with a server that is still starting.
+    with socket.socket() as silent:
+        silent.bind(("127.0.0.1", 0))
+        silent.listen(64)
+        instance = new_instance("Practice", http_port=silent.getsockname()[1])
+        docker.set_state(instance, "running")
+        page = signed_in.goto("/")
+        card(page, instance).get_by_test_id("players-btn").click()
+        dialog = page.get_by_test_id("players-dialog")
+        expect(dialog.get_by_test_id("players-list")).to_be_visible()
+
+        # Switch while the list's own refresh is in flight. It would land first,
+        # and leave the click's answer nothing on the page to replace.
+        page.wait_for_selector(".players-panel.htmx-request", timeout=POLL_WAIT)
+        dialog.get_by_test_id("tab-history").click()
+        expect(dialog.get_by_test_id("history")).to_be_visible(timeout=3_000)
+        page.wait_for_timeout(1_500)  # past when the refresh would have landed
+        expect(dialog.get_by_test_id("tab-history")).to_have_attribute(
+            "aria-current", "true")

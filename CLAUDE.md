@@ -44,7 +44,9 @@ Two rules explain most of the design:
 directory under `data/instances/<id>/`. Nothing caches which servers are running —
 that is queried from the daemon by container name (`acevo-<id>`). Restarting or
 crashing the manager therefore does not disturb running servers, and the UI picks
-them straight back up.
+them straight back up. The one thing recorded rather than asked for is each
+server's player-count history, since nothing else remembers yesterday's count (see
+[Player count history](#player-count-history)).
 
 **Launch arguments are regenerated at container start.** The AC EVO server takes
 its whole configuration as two deflate+base64 blobs on the command line. The
@@ -89,6 +91,7 @@ than in a spawned container. The GUI shows a code box when the prompt appears.
 | `manager/app/services/` | What the routes call: instance lifecycle and validation, mod handling, player counts. |
 | `manager/app/services/roster.py` | Follows each running server's log to keep its Players list current. |
 | `manager/app/services/avatars.py` | Looks up and caches each driver's Steam avatar for the Players list. |
+| `manager/app/services/history.py` | Records each running server's player count once a minute, for the History tab. |
 | `manager/app/web.py` | Rendering, toasts, asset URLs. |
 | `manager/app/games/acevo.py` | The server's config, edit form, validation, content, ports and player-count probe. |
 | `manager/app/games/acevo_log.py` | Rebuilds who is on an AC EVO server, and their laps, from its log. |
@@ -112,9 +115,11 @@ fetched from a CDN -- the GUI works on a LAN with no internet access.
 * The server list polls one endpoint every 5 s for each card's status and player
   count, swapped in out of band so the rest of the card is left alone. Polling
   pauses while the tab is hidden or an action is in flight.
-* The Players dialog re-fetches its list the same way while it is open; closing it
-  empties it, which ends the poll. Every poll uses `poll_trigger()` from
-  `components/ui.html`, so they all pause under the same conditions.
+* The Players dialog has two tabs, Players and History. Only the open one is on
+  the page, and it re-fetches itself while it is open: the list every 5 s, the graph
+  every 60 s. Closing the dialog empties it, which ends the poll. Every poll uses
+  `poll_trigger()` from `components/ui.html`, so they all pause under the same
+  conditions (see [The tabs](#the-tabs)).
 * Logs and steamcmd output stream over server-sent events.
 * Steam avatars in the Players list come from the manager, not straight from Steam
   (see [Avatars](#avatars)), so the browser still needs nothing from the internet.
@@ -376,11 +381,118 @@ small status document,
 
 and `clients` is the number of connected players. Nothing else on that port
 answers -- every other path is a 404. The manager asks only servers that are
-running, all at once with a one-second timeout, and stores nothing: like container
-status, the number is whatever the server says right now.
+running, all at once with a one-second timeout. The count on a card stores nothing:
+like container status, it is whatever the server says right now. The history
+recorder asks separately, once a minute, and keeps what it gets (see
+[Player count history](#player-count-history)).
 
 Servers publish that port on the Docker host, which `docker-compose.yml` maps to
 `host.docker.internal` inside the manager's container. `GAME_HOST` overrides it.
+
+## Player count history
+
+The Players dialog's History tab graphs each server's player count over time.
+
+### Recording
+
+`HistoryRecorder` (`services/history.py`) is a thread that starts with the manager,
+as the roster watcher does. Every 60 s it takes `InstanceService.rows()`, the rows
+the server list shows (one Docker list call, every running server asked in
+parallel), and records each running server's count. No page needs to be open.
+
+Nothing is recorded for a server that is stopped or did not answer, nor while the
+manager is down or Docker cannot be reached. The graph shows those stretches as
+gaps, never as zeros. The first sample comes one interval after the manager starts.
+
+### Storage
+
+The history lives in `data/player_history.sqlite3` (stdlib `sqlite3`, WAL). It is
+not under `data/instances/<id>/`: that directory is mounted read-write into the
+server's container, and the game should not be able to rewrite the manager's
+records. There are two tables of `(instance, at, players)`, keyed on
+`(instance, at)`, with no rowid:
+
+| Table | Holds | Kept |
+|---|---|---|
+| `samples` | one row a minute | 90 days (`RAW_DAYS`) |
+| `hourly` | each hour's peak | for good |
+
+`compact()` runs when the recorder starts and then every hour. It moves samples
+older than the cutoff into hourly peaks, merging with any peak already there and
+never lowering it. The cutoff is on an hour boundary, so an hour is never split
+between the tables. No view needs minute detail past 90 days: the 90-day view
+already uses 6-hour steps.
+
+A server's history costs about 3.1 MB for its 90 days of minutes, then 0.23 MB for
+each year of hourly peaks. These timings were measured with five servers, each
+holding 90 days of minutes and three years of peaks:
+
+| Operation | Time |
+|---|---|
+| 24h, 7d, 30d view | 1, 4 and 17 ms |
+| 90d view | 60 ms |
+| All view | 70 ms |
+| `compact()`, every hour | 65 ms (scans every server's minutes: the key leads with the instance) |
+| Forgetting a server | 36 ms |
+
+A history file that cannot be used is reported in the History tab rather than as
+a 500. The recorder logs the failure once, and logs again when recording recovers.
+
+### Forgetting
+
+`InstanceService.delete` forgets a server's history once its directory is gone. A
+delete that fails because the container will not go raises before that point, so
+the server keeps both its directory and its history.
+
+`create` forgets as well, for two reasons:
+- an id is a slug of the name, so a new server can get a deleted one's id;
+- a directory removed by hand never had its history forgotten.
+
+A sample can race a delete: it is taken while the server is listed and written
+after the forget. So `record` checks, under its lock, that the server's directory
+still exists, and `forget` takes the same lock after the directory has gone.
+
+### The graph
+
+| Range | 24h | 7d | 30d | 90d | All |
+|---|---|---|---|---|---|
+| Step | 5 min | 30 min | 2 h | 6 h | the smallest in `ALL_BUCKETS` that keeps it to 360 steps |
+
+Each step is the highest count recorded in it, and a step with none is a gap. Steps
+are aligned to the Unix epoch, not to the window's start.
+
+`static/js/history-chart.js` draws it in the browser from the panel's `data-chart`
+(Unix seconds). The server cannot know the viewer's time zone, so drawing it there
+would mean showing UTC; drawn here, every time label and tooltip is in local time.
+
+The marks follow the dataviz skill:
+- one series, so there is no legend;
+- a 2 px step line over a 10% wash, broken at each gap;
+- a dot on the peak;
+- a crosshair that snaps to a step, moved by the pointer or by the arrow keys.
+
+They are drawn in `--chart`. In light mode that is the accent. In dark mode it is
+one step darker (`#878efa`): the dark accent `#8b93ff` is OKLCH L 0.704, just
+outside the validator's 0.48–0.70 band for marks.
+
+### The tabs
+
+Each tab is one `.players-panel`, holding the shared header (`_players_head.html`)
+and that tab's body, and it swaps itself `outerHTML`. A tab link swaps it for the
+other tab's panel. Only the open tab is in the DOM, so only it polls. The graph's
+poll also pauses while the pointer or the focus is on the chart, which would
+otherwise lose a readout mid-read.
+
+Tab and range links carry `hx-sync="closest .players-panel:replace"`. Without it, a
+click that lands while the panel's own refresh is in flight is lost: the refresh
+replaces the panel first, and the click's answer then has no target. When a server
+does not answer, each refresh waits out the count's 1 s timeout, which made this
+easy to hit; `test_a_tab_click_during_a_refresh_is_not_lost` reproduces it.
+
+Both tabs are plain links, so they also work as pages (`/players`, `/history`)
+without JavaScript. The graph itself needs JavaScript and says so in a
+`<noscript>`. That line cannot be checked by a browser test: Chromium with
+JavaScript disabled through Playwright still parses `<noscript>` as if scripts ran.
 
 ## Server networking
 
@@ -601,7 +713,7 @@ tests run against:
 
 | Layer | Where | What |
 |---|---|---|
-| Unit | `tests/test_*.py` | encoder, packfiles, mod store, log parser, roster watcher, avatars, steamcmd job, helpers |
+| Unit | `tests/test_*.py` | encoder, packfiles, mod store, log parser, roster watcher, avatars, player history, steamcmd job, helpers |
 | Routes | `tests/test_*_routes.py` | every route and error path, in-process |
 | Browser | `tests/browser/` | every page in headless Chromium: clicks, swaps, streams, dialogs |
 | End to end | `tests/test_steam_e2e.py` | real uvicorn + steamcmd under a pty |

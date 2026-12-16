@@ -1,6 +1,10 @@
 {% extends "base.html" %}
 {% from "components/ui.html" import icon, poll_trigger %}
 {% block title %}Servers{% endblock %}
+{% block scripts %}
+  {# For the Players dialog's History tab. #}
+  <script src="{{ asset('js/history-chart.js') }}" defer></script>
+{% endblock %}
 {% block content %}
 <div class="page-head">
   <div>

@@ -1,0 +1,47 @@
+{# The Players dialog's History tab: a server's player count over time. The
+   numbers come from here; history-chart.js draws them, so every time is in the
+   viewer's own time zone.
+
+   It re-fetches itself once a minute, the rate counts are recorded at, but not
+   while the pointer or the keyboard is on the chart: that would wipe a readout
+   mid-read. #}
+{% from "components/ui.html" import icon, poll_trigger %}
+{% set row = view.row %}
+{% set tab = "history" %}
+{% set url = "/instances/" ~ instance.id ~ "/history" %}
+<div class="players-panel history" data-testid="history" data-range="{{ view.range }}"
+     hx-get="{{ url }}?range={{ view.range }}" hx-swap="outerHTML"
+     hx-trigger="{{ poll_trigger('60s', "!this.querySelector('.history-chart:hover, .history-chart:focus-within')") }}">
+  {% include "_players_head.html" %}
+
+  <div class="history-head">
+    <p class="small muted" data-testid="history-caption">
+      {%- if view.peak is not none -%}
+        Peak <strong data-testid="history-peak">{{ view.peak }}</strong>
+        · highest count per {{ view.step }}
+      {%- endif -%}
+    </p>
+    <nav class="segmented" aria-label="Time range">
+      {% for key, label in view.ranges %}
+        <a href="{{ url }}?range={{ key }}" hx-get="{{ url }}?range={{ key }}"
+           hx-target="closest .players-panel" hx-swap="outerHTML"
+           hx-sync="closest .players-panel:replace" data-testid="range-{{ key }}"
+           {% if key == view.range %}aria-current="true"{% endif %}>{{ label }}</a>
+      {% endfor %}
+    </nav>
+  </div>
+
+  {% if view.error %}
+    <div class="alert alert-error" data-testid="history-error">{{ icon('alert') }}
+      <p>{{ view.error }}</p></div>
+  {% elif not view.points %}
+    <p class="muted history-empty" data-testid="history-empty">
+      {% if view.range == "all" %}No player counts recorded yet.{% else %}No player counts recorded in this period.{% endif %}
+      They are recorded once a minute while the server runs and answers on its HTTP
+      port.</p>
+  {% else %}
+    <div class="history-chart" x-data="historyChart" data-testid="history-chart"
+         data-chart='{{ view.chart|tojson }}'></div>
+    <noscript><p class="muted small">The graph needs JavaScript.</p></noscript>
+  {% endif %}
+</div>

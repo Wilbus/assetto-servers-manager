@@ -7,6 +7,8 @@ lives in this module so it is decided the same way everywhere.
 
 from __future__ import annotations
 
+import logging
+import time
 from contextlib import suppress
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -23,8 +25,12 @@ from ..instances import (
     parse_log_max_mb,
 )
 from ..util.dotpath import get_path
+from . import history as hist
+from .history import HistoryError, PlayerHistory
 from .players import PlayerProbe
 from .roster import RosterWatcher
+
+log = logging.getLogger(__name__)
 
 RECREATE_NOTICE = ("The container will be recreated on the next Restart rather than "
                    "simply restarted, because {}.")
@@ -85,6 +91,40 @@ class PlayersView:
 
 
 @dataclass
+class HistoryView:
+    """What the History tab shows for one server."""
+
+    row: InstanceRow               # for the header both tabs share
+    window: hist.Window
+    points: list[tuple[int, int]]  # (bucket start, peak); a missing bucket is a gap
+    error: str | None = None       # the history file could not be read
+
+    @property
+    def range(self) -> str:
+        return self.window.range
+
+    @property
+    def ranges(self) -> list[tuple[str, str]]:
+        return [(key, label) for key, (label, _span, _bucket) in hist.RANGES.items()]
+
+    @property
+    def peak(self) -> int | None:
+        return max((players for _t, players in self.points), default=None)
+
+    @property
+    def step(self) -> str:
+        """How long one step of the graph is, in words."""
+        return hist.bucket_label(self.window.bucket)
+
+    @property
+    def chart(self) -> dict:
+        """What history-chart.js draws: unix seconds throughout."""
+        return {"start": self.window.start, "end": self.window.end,
+                "bucket": self.window.bucket, "range": self.window.range,
+                "points": [[t, players] for t, players in self.points]}
+
+
+@dataclass
 class SaveResult:
     cfg: dict                      # what was submitted, so a rejected form keeps it
     errors: list[str] = field(default_factory=list)
@@ -101,12 +141,13 @@ class SaveResult:
 class InstanceService:
     def __init__(self, settings: Settings, store: InstanceStore,
                  docker: DockerController, players: PlayerProbe,
-                 roster: RosterWatcher) -> None:
+                 roster: RosterWatcher, history: PlayerHistory) -> None:
         self.settings = settings
         self.store = store
         self.docker = docker
         self.players = players
         self.roster = roster
+        self.history = history
 
     # -- reading -------------------------------------------------------------
 
@@ -166,6 +207,23 @@ class InstanceService:
             drivers = sorted(drivers, key=lambda d: (d.best_ms is None, d.best_ms or 0))
         return PlayersView(row=row, drivers=drivers, has_laps=has_laps,
                            cars_advice=cars_advice)
+
+    def history_view(self, instance: Instance, range_key: str,
+                     now: float | None = None) -> HistoryView:
+        """A server's recorded player counts over one of hist.RANGES; an
+        unknown range is the default one."""
+        now = time.time() if now is None else now
+        row = self.row(instance)
+        try:
+            first = (self.history.first_sample(instance.id)
+                     if range_key == "all" else None)
+            window = hist.window(range_key, now, first)
+            points = self.history.series(instance.id, window.start, window.end,
+                                         window.bucket)
+        except HistoryError as exc:
+            return HistoryView(row=row, window=hist.window(range_key, now, None),
+                               points=[], error=str(exc))
+        return HistoryView(row=row, window=window, points=points)
 
     def preflight(self, instance: Instance, cfg: dict) -> list[str]:
         """Every reason this config should not be saved or started.
@@ -265,7 +323,11 @@ class InstanceService:
     # -- lifecycle -----------------------------------------------------------
 
     def create(self, name: str, steam_library: str | None) -> Instance:
-        return self.store.create(name=name, steam_library=steam_library or None)
+        instance = self.store.create(name=name, steam_library=steam_library or None)
+        # Ids are made from names, so a new server can take a deleted one's id; a
+        # directory removed by hand never had its history forgotten either.
+        self._forget_history(instance)
+        return instance
 
     def start(self, instance: Instance) -> None:
         self._prepare_start(instance)
@@ -289,6 +351,16 @@ class InstanceService:
             if self._has_container(instance):
                 raise
         self.store.delete(instance)
+        # After the directory has gone: see PlayerHistory.record.
+        self._forget_history(instance)
+
+    def _forget_history(self, instance: Instance) -> None:
+        try:
+            self.history.forget(instance.id)
+        except HistoryError:
+            # Not worth failing a create or a delete over: the next create to
+            # reuse this id tries again.
+            log.exception("could not forget the player history of %s", instance.id)
 
     def _has_container(self, instance: Instance) -> bool:
         try:

@@ -10,6 +10,7 @@ from ..docker_ctl import DockerController
 from ..instances import InstanceStore
 from ..steam import SteamCmd
 from .avatars import SteamAvatars
+from .history import HistoryRecorder, PlayerHistory
 from .instances import InstanceService
 from .mods import ModService
 from .players import PlayerProbe
@@ -26,5 +27,7 @@ class Services:
     players: PlayerProbe
     roster: RosterWatcher
     avatars: SteamAvatars
+    history: PlayerHistory
+    recorder: HistoryRecorder
     instances: InstanceService
     mods: ModService

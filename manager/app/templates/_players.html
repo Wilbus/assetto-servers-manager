@@ -1,25 +1,14 @@
-{# Who is on a server and, when the sessions have laps, their lap times. It
-   re-fetches itself while it is on the page; closing the dialog empties it, which
-   stops the polling. #}
+{# The Players dialog's Players tab: who is on a server and, when the sessions
+   have laps, their lap times. It re-fetches itself while it is on the page;
+   closing the dialog empties it, which stops the polling. #}
 {% from "components/ui.html" import icon, poll_trigger %}
 {% set row = view.row %}
 {% set fastest = view.fastest_ms %}
-<div class="players-list" data-testid="players-list"
+{% set tab = "players" %}
+<div class="players-panel players-list" data-testid="players-list"
      hx-get="/instances/{{ instance.id }}/players" hx-swap="outerHTML"
      hx-trigger="{{ poll_trigger() }}">
-  <header class="players-head">
-    <div>
-      <h2>{{ instance.name }}</h2>
-      <p class="players small" data-testid="players-count">
-        {% if row.running %}{{ icon('users') }}<span>{{ row.players_label }} connected</span>
-        {% else %}<span>Not running</span>{% endif %}
-      </p>
-    </div>
-    <form method="dialog" class="players-close">
-      <button class="btn btn-ghost btn-sm" aria-label="Close"
-              data-testid="players-close">{{ icon('x') }}</button>
-    </form>
-  </header>
+  {% include "_players_head.html" %}
 
   {% if not row.running %}
     <p class="muted" data-testid="players-empty">The server is not running.</p>
