@@ -7,6 +7,18 @@ The README says what to do and what the user will see. How or why it happens
 (mechanisms, file layouts, flags, measurements) goes here, even when it is new
 behaviour being documented for the first time.
 
+## Git workflow
+
+Work happens on the `dev` branch; `master` is only ever updated by the user
+merging a pull request. Agents commit on `dev`, push `dev`
+(`git push origin dev`), and open a PR `dev` -> `master` for the user to
+review and merge -- pushing `master`/`main` directly is forbidden, and so is
+merging the PR yourself. Merge PRs with a merge commit (not squash): the
+long-lived `dev` branch stays a fast-forward descendant of `master` that way.
+After a PR is merged, sync the local branches before the next card:
+`git fetch origin && git checkout master && git reset --hard origin/master &&
+git checkout dev && git rebase master`.
+
 ## Commands
 
 ```bash
