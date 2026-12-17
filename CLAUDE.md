@@ -14,14 +14,25 @@ scripts/test.sh                          # the whole suite, including the browse
 scripts/test.sh -m "not browser"         # fast loop, no Chromium
 scripts/test.sh tests/browser/test_edit_ui.py --headed --slowmo 300   # watch it
 KSPKG=/path/to/mod.kspkg scripts/test.sh tests/test_kspkg.py          # a real packfile
-.venv/bin/ruff check manager tests       # lint
+scripts/lint.sh                          # ruff check manager shared tests
 
 ./build.sh && docker compose up -d       # rebuild both images and the manager
 ```
 
-`scripts/test.sh` creates a project-local virtualenv and keeps it in sync with
-`requirements-dev.txt` (it also downloads Chromium for Playwright the first time).
-The host venv is Python 3.10; the manager image is 3.12, so ruff targets 3.10.
+`scripts/test.sh` and `scripts/lint.sh` run pytest and ruff inside a container
+built from the `test` stage of `manager/Dockerfile`: the same `python:3.12-slim`
+base, system libraries and `manager/requirements.txt` as the production image,
+plus the dev requirements and Playwright's Chromium, so the suite cannot drift
+from the host's Python or OS -- or from what the manager ships with. The image
+(`acevo-manager-test:latest`) is built on first use and rebuilt automatically
+when `manager/Dockerfile`, `manager/requirements.txt` or `requirements-dev.txt`
+changes (`TEST_REBUILD=1` forces one). The repository is mounted at `/work` and
+the run uses the invoking user's uid, so nothing the tests write is root-owned.
+
+An existing `KSPKG` or `STEAM_LIBRARY_DIR` is bind-mounted read-only into the
+container; a path that does not exist is passed through unmounted and the
+opt-in tests skip. `--headed` forwards the host display when `DISPLAY` is set.
+Ruff's target stays 3.10 (`pyproject.toml`), unchanged by any of this.
 
 ## How it fits together
 
@@ -101,6 +112,7 @@ than in a spawned container. The GUI shows a code box when the prompt appears.
 | `manager/app/games/kspkg.py` | Reads car metadata out of a packfile. |
 | `manager/app/docker_ctl.py` | Container lifecycle, found by name. |
 | `manager/app/templates/`, `static/` | The GUI: Jinja templates, one stylesheet, small scripts. |
+| `scripts/` | The test and lint entrypoints, and the Docker runner they share. |
 | `tests/` | Unit, route and browser tests; see [Tests](#tests). |
 
 ## The GUI
@@ -853,8 +865,10 @@ refuses any URL it has not been given.
 
 ## Tests
 
-No Docker daemon, game install, Steam account or internet access is needed. The
-tests run against:
+The suite runs inside `acevo-manager-test:latest` (the `test` stage of
+`manager/Dockerfile`, built by `scripts/test.sh`), but the tests themselves need
+neither a Docker daemon, a game install, a Steam account nor internet access.
+They run against:
 
 * `tests/fixtures/game/` -- a miniature dedicated-server install (a few cars and
   tracks, same file shapes as the real one);
@@ -878,5 +892,9 @@ tests run against:
 | End to end | `tests/test_steam_e2e.py` | real uvicorn + steamcmd under a pty |
 | Real install | `tests/test_real_library.py` | the routes against `STEAM_LIBRARY_DIR`; skipped without it |
 
-If Chromium will not launch for want of system libraries, install them once with
-`sudo .venv/bin/playwright install-deps chromium`.
+Chromium and its system libraries are baked into the test image (`playwright
+install --with-deps chromium` at build time), so there is nothing to install on
+the host. `scripts/test.sh` bind-mounts an existing `KSPKG` or
+`STEAM_LIBRARY_DIR` read-only into the container at `/mnt/kspkg/...` and
+`/mnt/library`; a path that does not exist is passed through unmounted, and the
+opt-in tests skip.
