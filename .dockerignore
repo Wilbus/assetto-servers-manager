@@ -1,0 +1,56 @@
+# What `docker build` may see. The build context is the project root, and both
+# Dockerfiles copy from it (manager/Dockerfile, images/acevo-server/Dockerfile),
+# so everything they COPY must stay here. What follows is local state, secrets
+# and caches that would otherwise ride along -- hundreds of megabytes of .venv,
+# a .git with the whole history, and instance data holding admin passwords.
+#
+# Patterns match the path relative to the context root, and a pattern without
+# a slash only matches at the root: `**/` is what reaches into subdirectories
+# (verified against BuildKit on Docker 29).
+
+# --- Secrets and local state ------------------------------------------------
+.git
+.gitignore
+.venv
+venv
+env
+data
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+secrets/
+
+# --- Python bytecode and tool caches ----------------------------------------
+**/__pycache__
+**/*.py[cod]
+**/*$py.class
+.pytest_cache
+.mypy_cache
+.ruff_cache
+*.egg-info
+.eggs
+
+# --- Scratch and logs, except the log fixtures the tests read ---------------
+**/*.log
+!tests/fixtures/logs/*.log
+*.tmp
+*.orig
+*.rej
+*~
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+/tmp/
+scratch/
+
+# --- Game and runtime artifacts ---------------------------------------------
+*.kspkg
+*.vdf
+*.acf
+*.dmp
+.wine
