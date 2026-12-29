@@ -9,6 +9,7 @@ from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 
 from ..auth import requires_auth
 from ..docker_ctl import DockerError
+from ..games import DEFAULT_GAME, GAMES
 from ..instances import Instance, InstanceError
 from ..services.instances import PreflightError
 from ..web import InstanceDep, Svc, Toast, is_htmx, redirect, render
@@ -52,7 +53,10 @@ def status(request: Request, instance: InstanceDep, services: Svc):
 @router.get("/instances/{instance_id}/players", response_class=HTMLResponse)
 def players(request: Request, instance: InstanceDep, services: Svc):
     """Who is on the server. HTMX gets the list alone, for the dialog on the
-    server list, which re-fetches it while open; a plain request gets a page."""
+    server list, which re-fetches it while open; a plain request gets a page. For a
+    game that does not say who is on, that is its history."""
+    if not instance.adapter.HAS_ROSTER:
+        return history(request, instance, services, "")
     view = services.instances.players_view(instance)
     template = "_players.html" if is_htmx(request) else "players.html"
     return render(request, template, instance=instance, view=view)
@@ -72,8 +76,9 @@ def history(request: Request, instance: InstanceDep, services: Svc,
 # -- create ------------------------------------------------------------------- #
 
 
-def _new_page(request: Request, services: Svc, error: str | None = None):
-    return render(request, "new.html", error=error,
+def _new_page(request: Request, services: Svc, error: str | None = None,
+              picked: str = DEFAULT_GAME):
+    return render(request, "new.html", error=error, games=GAMES, picked=picked,
                   library=services.settings.host_library_dir)
 
 
@@ -84,11 +89,11 @@ def new_form(request: Request, services: Svc):
 
 @router.post("/instances/new")
 def create_instance(request: Request, services: Svc, name: str = Form(...),
-                    steam_library: str = Form("")):
+                    steam_library: str = Form(""), game: str = Form(DEFAULT_GAME)):
     try:
-        instance = services.instances.create(name, steam_library.strip())
+        instance = services.instances.create(name, steam_library.strip(), game)
     except InstanceError as exc:
-        return _new_page(request, services, error=str(exc))
+        return _new_page(request, services, error=str(exc), picked=game)
     return redirect(request, f"/instances/{instance.id}/edit",
                     Toast(f"Created {instance.name}. Pick a track and cars, then "
                           "save."))
@@ -167,7 +172,7 @@ async def save_instance(request: Request, instance: InstanceDep, services: Svc):
 
 @router.get("/instances/{instance_id}/preview", response_class=PlainTextResponse)
 def preview(instance: InstanceDep, services: Svc):
-    """The two documents that will actually be handed to the server."""
+    """What will actually be handed to the server."""
     return services.instances.preview(instance)
 
 

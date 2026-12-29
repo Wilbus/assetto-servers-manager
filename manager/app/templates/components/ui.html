@@ -80,7 +80,7 @@ every {{ every }} [document.visibilityState === 'visible' && !document.querySele
 </section>
 {%- endmacro %}
 
-{# One scalar config field, rendered from its acevo.Field description. #}
+{# One scalar config field, rendered from its games.base.Field description. #}
 {% macro field(field, value) -%}
 {% if value is none and field.default is not none %}{% set value = field.default %}{% endif %}
 {% if field.kind == "bool" %}
@@ -91,7 +91,7 @@ every {{ every }} [document.visibilityState === 'visible' && !document.querySele
     {% if field.help %}<p class="hint">{{ field.help }}</p>{% endif %}
   </div>
 {% else %}
-  <div class="field" {% if field.warning %}x-data="{ warn: {{ 'false' if value in field.recommended else 'true' }} }"{% endif %}>
+  <div class="field{% if field.kind == 'area' %} wide{% endif %}" {% if field.warning %}x-data="{ warn: {{ 'false' if value in field.recommended else 'true' }} }"{% endif %}>
     <label for="{{ field.path }}">{{ field.label }}</label>
     {% if field.kind == "select" %}
       <select id="{{ field.path }}" name="{{ field.path }}"
@@ -107,8 +107,15 @@ every {{ every }} [document.visibilityState === 'visible' && !document.querySele
              value="{{ value if value is not none else '' }}"
              {% if field.minimum is not none %}min="{{ field.minimum }}"{% endif %}
              {% if field.maximum is not none %}max="{{ field.maximum }}"{% endif %}>
+    {% elif field.kind == "number" %}
+      <input type="number" id="{{ field.path }}" name="{{ field.path }}" step="any"
+             value="{{ value if value is not none else '' }}"
+             min="{{ field.minimum }}" max="{{ field.maximum }}">
+    {% elif field.kind == "area" %}
+      <textarea id="{{ field.path }}" name="{{ field.path }}" rows="3">
+{{ value or '' }}</textarea>
     {% else %}
-      <input type="{{ 'password' if field.kind == 'password' else 'text' }}"
+      <input type="{{ field.kind if field.kind in ('password', 'time') else 'text' }}"
              id="{{ field.path }}" name="{{ field.path }}"
              value="{{ value if value is not none else '' }}" autocomplete="off">
     {% endif %}

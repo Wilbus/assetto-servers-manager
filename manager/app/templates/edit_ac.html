@@ -1,0 +1,219 @@
+{# What the edit form shows for an Assetto Corsa server, between the cards every
+   game has (see edit.html) and the Save button.
+
+   One component (acServer in app.js) spans it, because the parts depend on each
+   other: the track says how many pits the slots may fill, and track and slots
+   decide which mods need a download link. It only shows and hides. Every field is
+   submitted whatever is on screen, so what is hidden keeps its value. #}
+{% from "components/ui.html" import icon, field as render_field, card %}
+{% macro one(path) %}{{ render_field(field[path], value(path)) }}{% endmacro %}
+{# No upper limit here: a browser will not submit a form over a number it dislikes,
+   and says nothing when that is in a row the filter hides. Saving checks them. #}
+{% macro number(name, now, label) %}
+  <input type="number" name="{{ name }}" value="{{ now }}" min="0" aria-label="{{ label }}">
+{% endmacro %}
+
+<div id="ac-settings" x-data="acServer" @input="update()" @change="update()">
+{# Tells apply_form these fields were on the page, so an unticked box means off. #}
+<input type="hidden" name="ac_present" value="1">
+
+{% call card("Server", "server", section="Server") %}
+  <div class="form-grid">
+    {% for f in fields if f.section == "Server" and f.kind != "area" %}
+      {{ render_field(f, value(f.path)) }}
+    {% endfor %}
+    {{ one("Server.Description") }}
+  </div>
+{% endcall %}
+
+{% call card("Track and weather", "track", section="Event") %}
+  <div class="form-grid">
+    <div class="field wide">
+      <label for="track">Track</label>
+      {% set current = track ~ "|" ~ layout %}
+      <select id="track" name="track" x-ref="track" data-testid="track">
+        {% set found = namespace(yes=false) %}
+        {% for heading, mods in [("Mods", true), ("Stock", false)] %}
+          {% set group = tracks | selectattr("package") | list if mods
+                         else tracks | rejectattr("package") | list %}
+          {% if group %}
+            <optgroup label="{{ heading }}">
+              {% for t in group %}{% for l in t.layouts %}
+                {% set choice = t.id ~ "|" ~ l.id %}
+                {% if choice == current %}{% set found.yes = true %}{% endif %}
+                <option value="{{ choice }}" data-pits="{{ l.pits or '' }}"
+                        data-ai="{{ '1' if l.ai else '' }}"
+                        {% if choice == current %}selected{% endif %}>
+                  {{- layout_label(t, l) }} ({{ t.id }}{% if l.id %}/{{ l.id }}{% endif %}
+                  {%- if l.pits %}, {{ l.pits }} pits{% endif %})</option>
+              {% endfor %}{% endfor %}
+            </optgroup>
+          {% endif %}
+        {% endfor %}
+        {% if not found.yes %}
+          <option value="{{ current }}" selected>
+            {{- track ~ (" / " ~ layout if layout else "") ~ " (not found)" if track
+                else "Pick a track" }}</option>
+        {% endif %}
+      </select>
+    </div>
+    {{ one("Event.StartTime") }}
+    {{ one("Event.TimeMultiplier") }}
+    {{ one("Event.WeatherFx") }}
+    <div x-show="!weatherFx">{{ one("Event.Weather") }}</div>
+    <div x-show="weatherFx">{{ one("Event.WeatherFxType") }}</div>
+    {% for path in ["Event.Ambient", "Event.RoadOffset", "Event.WindMin",
+                    "Event.WindMax", "Event.WindDirection", "Event.Grip"] %}
+      {{ one(path) }}
+    {% endfor %}
+  </div>
+{% endcall %}
+
+{% call card("Sessions", "sessions", section="Sessions") %}
+  <p class="hint section-hint">The sessions that are on run in this order, then start
+    again. AssettoServer calls qualifying and race experimental; practice is what it
+    does best.</p>
+  <div class="table-wrap">
+    <table class="sessions">
+      <thead><tr><th style="width: 2.5rem">On</th><th>Session</th><th>Minutes</th>
+        <th>Laps</th></tr></thead>
+      <tbody>
+        {% for key in ["Practice", "Qualify", "Race"] %}
+          {% set on = field["Sessions." ~ key ~ ".Enabled"] %}
+          <tr data-session="{{ key }}">
+            <td><input type="checkbox" id="{{ on.path }}" name="{{ on.path }}"
+                       {% if value(on.path) %}checked{% endif %}></td>
+            <th scope="row"><label for="{{ on.path }}">{{ on.label }}</label></th>
+            {% for part in ["Minutes", "Laps"] %}
+              {% set f = field.get("Sessions." ~ key ~ "." ~ part) %}
+              <td>{% if f %}{{ number(f.path, value(f.path), f.label) }}{% else %}—{% endif %}</td>
+            {% endfor %}
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="hint">0 practice minutes runs without end. A race with 0 laps lasts its
+    minutes.</p>
+  <div class="form-grid" style="margin-top: 1rem">
+    {% for f in fields if f.section == "Race" %}
+      {{ render_field(f, value(f.path)) }}
+    {% endfor %}
+  </div>
+{% endcall %}
+
+{% call card("Realism", "realism", section="Realism") %}
+  <div class="form-grid">
+    {% for f in fields if f.section == "Realism" %}
+      {{ render_field(f, value(f.path)) }}
+    {% endfor %}
+  </div>
+{% endcall %}
+
+{% call card("Cars", "cars", testid="cars", head='<span class="small" data-testid="slot-count" :class="full ? \'slots-over\' : \'muted\'" x-text="summary"></span>') %}
+  {% if not cars %}
+    <p class="muted">No cars yet. <a href="/steam">Install the {{ game.DISPLAY_NAME }}
+      server</a> for the stock ones, or <a href="/mods?game=ac">upload a mod</a>.</p>
+  {% else %}
+    <p class="hint section-hint">Give each car the number of slots it should have on
+      the grid; 0 leaves it out. Each car's skins are handed out in turn.</p>
+    <div class="toolbar">
+      <div class="search">
+        {{ icon('search') }}
+        <input type="search" placeholder="Filter cars…" autocomplete="off"
+               aria-label="Filter cars" data-testid="car-filter"
+               x-model="query" @input.stop="filter()" @change.stop>
+      </div>
+      <label class="inline small"><input type="checkbox" x-model="usedOnly"
+             @input.stop @change.stop="filter()" data-testid="used-only"> On the grid only</label>
+    </div>
+    <div class="table-wrap tall">
+      <table class="cars">
+        <thead>
+          <tr><th>Car</th><th>Slots</th><th>Ballast (kg)</th><th>Restrictor (%)</th>
+            <th x-show="traffic">Driven by</th></tr>
+        </thead>
+        <tbody x-ref="cars">
+          {% for car in cars %}
+            {% set state = car_state.get(car.id, {}) %}
+            <tr data-name="{{ (car.name ~ ' ' ~ car.id)|lower }}" data-car="{{ car.id }}">
+              <td><span class="car-name">{{ car.name }}</span>
+                {% if car.package %}<span class="tag">mod</span>{% endif %}
+                {% if car.id in lost_cars %}<span class="tag">not found</span>{% endif %}
+                <span class="car-id">{{ car.id }}</span></td>
+              {% for key, name in [("Slots", "slots"), ("Ballast", "ballast"),
+                                   ("Restrictor", "restrictor")] %}
+                <td>{{ number(name ~ "." ~ car.id, state.get(key, 0),
+                              key ~ " of " ~ car.name) }}</td>
+              {% endfor %}
+              <td x-show="traffic">
+                <select name="ai.{{ car.id }}" aria-label="Who drives {{ car.name }}">
+                  {% for mode, label in ai_modes %}
+                    <option value="{{ mode }}"
+                            {% if state.get("Ai", "none") == mode %}selected{% endif %}>
+                      {{- label }}</option>
+                  {% endfor %}
+                </select></td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% endif %}
+{% endcall %}
+
+{% call card("Mod downloads", "downloads", testid="downloads") %}
+  <p class="hint section-hint">Players who lack a mod this server uses get an
+    <em>Install missing content</em> button in Content Manager, which installs it from
+    the link given here. Google Drive, Mega, MediaFire, Dropbox, OneDrive and direct
+    links work. Anyone who can reach the server can read them, password or not.</p>
+  <p class="muted" x-show="!modsInUse" data-testid="no-downloads">
+    {%- if downloads %}The track and cars picked above are all stock.
+    {%- else %}No mods are uploaded. Stock content needs no links.{% endif %}</p>
+  {% if downloads %}
+    <div class="table-wrap" x-show="modsInUse">
+      <table class="downloads">
+        <thead><tr><th>Mod</th><th>Download from</th><th>Version required</th></tr></thead>
+        <tbody x-ref="downloads">
+          {% for mod in downloads %}
+            {% set target = mod.kind ~ "." ~ mod.id %}
+            <tr data-kind="{{ mod.kind }}" data-id="{{ mod.id }}" x-show="uses($el)">
+              <td><span class="car-name">{{ mod.name }}</span>
+                <span class="tag">{{ "track" if mod.kind == "Tracks" else "car" }}</span>
+                <span class="car-id">{{ mod.id }}</span></td>
+              <td><input inputmode="url" name="download.{{ target }}" value="{{ mod.url }}"
+                         aria-label="Download link for {{ mod.name }}" autocomplete="off"
+                         placeholder="No link: players install it themselves"></td>
+              <td><input name="version.{{ target }}" value="{{ mod.version }}"
+                         aria-label="Version of {{ mod.name }}" autocomplete="off"
+                         placeholder="Any"></td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <p class="hint" x-show="modsInUse">With a version, players who have an older one are
+      offered the update. It goes with the link: without one it is not used.</p>
+  {% endif %}
+{% endcall %}
+
+{% call card("AI traffic", "traffic", section="Traffic") %}
+  <div class="form-grid">
+    {% for f in fields if f.section == "Traffic" %}
+      {{ render_field(f, value(f.path)) }}
+    {% endfor %}
+  </div>
+  <p class="hint hint-warn" x-show="traffic && !trackHasAi" data-testid="no-ai-line">
+    This track has no AI line, so it cannot have traffic.</p>
+  <p class="hint" x-show="traffic">Pick which cars drive as traffic in the Cars table,
+    under <em>Driven by</em>.</p>
+{% endcall %}
+
+{% call card("AssettoServer", "options", section="Options") %}
+  <div class="form-grid">
+    {% for f in fields if f.section == "Options" %}
+      {{ render_field(f, value(f.path)) }}
+    {% endfor %}
+  </div>
+{% endcall %}
+</div>

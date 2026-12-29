@@ -4,7 +4,8 @@
          data-testid="instance-card" data-instance="{{ instance.id }}">
   <header class="instance-head">
     <h2><a href="/instances/{{ instance.id }}/edit">{{ instance.name }}</a></h2>
-    <p class="meta mono">{{ instance.id }}</p>
+    <p class="meta"><span class="mono">{{ instance.id }}</span> ·
+      <span data-testid="game">{{ instance.adapter.DISPLAY_NAME }}</span></p>
   </header>
 
   {% include "_status.html" %}
@@ -26,9 +27,12 @@
       {{ icon('edit') }}<span>Edit</span></a>
     <a class="btn btn-sm" href="/instances/{{ instance.id }}/logs" data-testid="logs">
       {{ icon('terminal') }}<span>Logs</span></a>
-    {# Opens the Players dialog on the list page; a plain link without JS. #}
-    <a class="btn btn-sm" href="/instances/{{ instance.id }}/players" data-testid="players-btn"
-       hx-get="/instances/{{ instance.id }}/players" hx-target="#players-dialog-body"
+    {# Opens the Players dialog on the list page; a plain link without JS. A game
+       that does not say who is on has only the dialog's History. #}
+    {% set players_url = "/instances/" ~ instance.id ~
+                         ("/players" if instance.adapter.HAS_ROSTER else "/history") %}
+    <a class="btn btn-sm" href="{{ players_url }}" data-testid="players-btn"
+       hx-get="{{ players_url }}" hx-target="#players-dialog-body"
        hx-swap="innerHTML">
       {{ icon('users') }}<span>Players</span></a>
     <span class="push"></span>

@@ -16,7 +16,7 @@
 {% if not have_credentials %}
   <div class="alert alert-error" role="alert">{{ icon('alert') }}
     <p>No Steam account configured. Set <code>STEAM_USER</code> and <code>STEAM_PASS</code>
-      in <code>.env</code> — the dedicated server is licence-gated, so anonymous login
+      in <code>.env</code> — the dedicated servers are licence-gated, so anonymous login
       will not work.</p></div>
 {% endif %}
 
@@ -24,6 +24,7 @@
   {% for entry in installs %}
   <section class="card" data-game="{{ entry.game.KEY }}">
     <h2>{{ entry.game.DISPLAY_NAME }}</h2>
+    {% if entry.game.INSTALL_HINT %}<p class="hint section-hint">{{ entry.game.INSTALL_HINT }}</p>{% endif %}
     <dl class="facts">
       <div><dt>App ID</dt><dd class="mono">{{ entry.game.APP_ID }}</dd></div>
       <div><dt>Installed</dt><dd>

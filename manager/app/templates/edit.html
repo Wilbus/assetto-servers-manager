@@ -21,7 +21,11 @@
   <div hx-get="/instances/{{ instance.id }}/status" hx-swap="none"
        hx-trigger="{{ poll_trigger() }}"></div>
 
-  {% if not installed %}
+  {% if not installed and not game.NEEDS_INSTALL %}
+    <div class="alert alert-warn" data-testid="no-stock">{{ icon('info') }}
+      <p>The {{ game.DISPLAY_NAME }} server is not installed, so its stock cars and
+        tracks are missing. <a href="/steam">Install it</a>, or use mods only.</p></div>
+  {% elif not installed %}
     <div class="alert alert-error" role="alert">{{ icon('alert') }}
       <p>{{ game.EXECUTABLE }} was not found in <code>{{ game_dir }}</code>.
         Car and track lists cannot be shown until the game is installed —
@@ -95,8 +99,8 @@
 
       <p class="hint section-hint">Restart this server at these times. It takes
         effect while the manager is running; a server that is stopped is left
-        stopped. The warning is written to the server's log — the game has no way
-        of being told anything, so drivers do not see it in game.</p>
+        stopped. The warning is written to the server's log; drivers do not see it
+        in game.</p>
 
       <div class="form-grid">
         <div class="field check wide">

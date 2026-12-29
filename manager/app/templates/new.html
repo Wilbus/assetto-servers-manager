@@ -15,6 +15,16 @@
   {% endif %}
 
   <div class="field">
+    <label for="game">Game</label>
+    <select id="game" name="game" data-testid="game">
+      {% for key, game in games.items() %}
+        <option value="{{ key }}" {% if key == picked %}selected{% endif %}>{{ game.DISPLAY_NAME }}</option>
+      {% endfor %}
+    </select>
+    <p class="hint">It cannot be changed later.</p>
+  </div>
+
+  <div class="field">
     <label for="name">Name</label>
     <input id="name" name="name" required autofocus placeholder="COTA practice">
     <p class="hint">Used for the directory and container name.</p>

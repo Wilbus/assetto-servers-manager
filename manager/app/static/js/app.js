@@ -288,5 +288,61 @@
         get summary() { return this.selected + ' of ' + this.total + ' selected'; },
       };
     });
+
+    // An Assetto Corsa server's settings: slots against the track's pits, the
+    // choices that only apply to some setups, and which mods need a link.
+    Alpine.data('acServer', function () {
+      const input = (name) => document.getElementById(name);
+      return {
+        query: '',
+        usedOnly: false,
+        rows: [],
+        slots: 0,
+        pits: 0,
+        track: '',
+        trackHasAi: false,
+        weatherFx: false,
+        traffic: false,
+        cars: [],         // ids with a slot
+        modsInUse: false,
+        init() {
+          this.rows = this.$refs.cars ? Array.from(this.$refs.cars.rows) : [];
+          this.update();
+        },
+        slotsOf(row) {
+          return Math.max(0, parseInt(row.querySelector('input').value, 10) || 0);
+        },
+        update() {
+          const choice = this.$refs.track.selectedOptions[0];
+          this.track = choice.value.split('|')[0];
+          this.pits = Number(choice.dataset.pits) || 0;
+          this.trackHasAi = !!choice.dataset.ai;
+          this.weatherFx = input('Event.WeatherFx').checked;
+          this.traffic = input('Options.Ai').checked;
+          const used = this.rows.filter((row) => this.slotsOf(row) > 0);
+          this.cars = used.map((row) => row.dataset.car);
+          this.slots = used.reduce((sum, row) => sum + this.slotsOf(row), 0);
+          const links = this.$refs.downloads ? Array.from(this.$refs.downloads.rows) : [];
+          this.modsInUse = links.some((row) => this.uses(row));
+        },
+        uses(row) {
+          return row.dataset.kind === 'Tracks' ? row.dataset.id === this.track
+            : this.cars.includes(row.dataset.id);
+        },
+        filter() {
+          const q = this.query.toLowerCase().trim();
+          this.rows.forEach((row) => {
+            row.hidden = !((!q || row.dataset.name.includes(q)) &&
+                           (!this.usedOnly || this.slotsOf(row) > 0));
+          });
+        },
+        get full() { return this.pits > 0 && this.slots > this.pits; },
+        get summary() {
+          const cars = this.cars.length + (this.cars.length === 1 ? ' car, ' : ' cars, ');
+          return cars + (this.pits ? this.slots + ' of ' + this.pits + ' pits'
+            : this.slots + (this.slots === 1 ? ' slot' : ' slots'));
+        },
+      };
+    });
   });
 })();

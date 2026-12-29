@@ -1,4 +1,4 @@
-/* AC EVO Server Manager — one hand-written sheet, no build step, no web fonts.
+/* Assetto Server Manager — one hand-written sheet, no build step, no web fonts.
    Design tokens first; everything below reads them, so dark mode is just a
    second set of values. */
 
@@ -464,8 +464,13 @@ input[type="file"] { padding: 0.4rem; background: var(--surface-2); }
 }
 .field.wide { grid-column: 1 / -1; }
 .section-hint { margin: -0.4rem 0 0.8rem; }
-.field.check { display: flex; align-items: center; gap: 0.6rem; padding-top: 1.55rem; }
-.field.check label { margin: 0; }
+/* The box and its label line up with the inputs beside them; a hint goes below. */
+.field.check {
+  display: flex; flex-wrap: wrap; align-items: center; align-content: start;
+  gap: 0 0.6rem; padding-top: 1.55rem;
+}
+.field.check label { flex: 1; margin: 0; padding: 0.55rem 0; }
+.field.check .hint { flex-basis: 100%; margin: 0; }
 .days { display: flex; flex-wrap: wrap; gap: 0.3rem 1.1rem; }
 .stack > * + * { margin-top: 1rem; }
 
@@ -526,6 +531,9 @@ tbody tr:hover { background: color-mix(in srgb, var(--surface-2) 60%, transparen
 td input[type="number"] { width: 6.5rem; padding: 0.3rem 0.45rem; }
 .sessions tr.inactive { opacity: 0.45; }
 .sessions th[scope="row"] { font-weight: 600; white-space: nowrap; }
+.slots-over { color: var(--danger); font-weight: 600; }
+.downloads input { width: 100%; min-width: 9rem; }
+.downloads td:nth-child(2) { width: 50%; min-width: 16rem; }
 .car-name { font-weight: 550; }
 .car-id { display: block; color: var(--muted); font-family: var(--mono); font-size: 0.78rem; }
 
