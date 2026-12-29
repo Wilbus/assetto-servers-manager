@@ -23,6 +23,7 @@
       {{ render_field(f, value(f.path)) }}
     {% endfor %}
     {{ one("Server.Description") }}
+    {{ one("Server.WelcomeMessage") }}
   </div>
 {% endcall %}
 
@@ -62,11 +63,26 @@
     {{ one("Event.WeatherFx") }}
     <div x-show="!weatherFx">{{ one("Event.Weather") }}</div>
     <div x-show="weatherFx">{{ one("Event.WeatherFxType") }}</div>
-    {% for path in ["Event.Ambient", "Event.RoadOffset", "Event.WindMin",
-                    "Event.WindMax", "Event.WindDirection", "Event.Grip"] %}
+    {% for path in ["Event.Ambient", "Event.AmbientVariation", "Event.RoadOffset",
+                    "Event.RoadVariation", "Event.WindMin", "Event.WindMax",
+                    "Event.WindDirection", "Event.WindVariation", "Event.Grip"] %}
       {{ one(path) }}
     {% endfor %}
   </div>
+  {% for name, choices, fx, picked in more_weather %}
+    <details class="more" data-testid="{{ name }}" x-show="{{ 'weatherFx' if fx else '!weatherFx' }}"
+             {% if picked %}open{% endif %}>
+      <summary>More weathers to pick from</summary>
+      <p class="hint">The server picks one at random when it starts: the weather above
+        or one ticked here.</p>
+      <div class="days">
+        {% for id, label in choices %}
+          <label class="inline small"><input type="checkbox" name="{{ name }}"
+                 value="{{ id }}" {% if id in picked %}checked{% endif %}> {{ label }}</label>
+        {% endfor %}
+      </div>
+    </details>
+  {% endfor %}
 {% endcall %}
 
 {% call card("Sessions", "sessions", section="Sessions") %}
@@ -131,7 +147,7 @@
       <table class="cars">
         <thead>
           <tr><th>Car</th><th>Slots</th><th>Ballast (kg)</th><th>Restrictor (%)</th>
-            <th x-show="traffic">Driven by</th></tr>
+            <th>Reserved for</th><th x-show="traffic">Driven by</th></tr>
         </thead>
         <tbody x-ref="cars">
           {% for car in cars %}
@@ -146,6 +162,9 @@
                 <td>{{ number(name ~ "." ~ car.id, state.get(key, 0),
                               key ~ " of " ~ car.name) }}</td>
               {% endfor %}
+              <td><input name="reserved.{{ car.id }}" value="{{ reserved.get(car.id, '') }}"
+                         aria-label="Steam IDs {{ car.name }} is reserved for"
+                         autocomplete="off" placeholder="Anyone"></td>
               <td x-show="traffic">
                 <select name="ai.{{ car.id }}" aria-label="Who drives {{ car.name }}">
                   {% for mode, label in ai_modes %}
@@ -159,6 +178,9 @@
         </tbody>
       </table>
     </div>
+    <p class="hint">Reserved for: Steam IDs (17 digits) with commas between them. Each
+      keeps one of the car's slots for that player. Steam IDs can be faked unless
+      <em>Check Steam logins</em> is on. Admins can take any slot.</p>
   {% endif %}
 {% endcall %}
 
@@ -195,6 +217,17 @@
     <p class="hint" x-show="modsInUse">With a version, players who have an older one are
       offered the update. It goes with the link: without one it is not used.</p>
   {% endif %}
+{% endcall %}
+
+{% call card("Custom Shaders Patch", "csp", section="Csp") %}
+  <div class="form-grid">
+    {{ one("Csp.Required") }}
+    {% for path in ["Csp.MinVersion", "Csp.CarPhysics", "Csp.TrackPhysics",
+                    "Csp.HidePitCrew"] %}
+      <div x-show="csp">{{ one(path) }}</div>
+    {% endfor %}
+    {{ one("Csp.ExtraOptions") }}
+  </div>
 {% endcall %}
 
 {% call card("AI traffic", "traffic", section="Traffic") %}

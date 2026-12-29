@@ -17,9 +17,10 @@ import math
 import re
 import secrets
 import shutil
+import zlib
 from collections.abc import Iterable
 from copy import deepcopy
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
 from ..config import Settings
@@ -35,12 +36,14 @@ APP_ID = 302550                     # the dedicated server's Steam app
 INSTALL_DIR = "Assetto Corsa Dedicated Server"      # under steamapps/common
 EXECUTABLE = "acServer.exe"         # never run: the app is there for its content
 CONFIG_FILENAME = "assetto_corsa.json"
-CONFIG_SECTIONS = ("Server", "Event", "Sessions", "Realism", "Options", "Cars",
+CONFIG_SECTIONS = ("Server", "Event", "Sessions", "Realism", "Csp", "Options", "Cars",
                    "Downloads", "Extra", "Plugins")
 # `generated` is the manager's and mounted read-only; `server` is the server's own,
 # for what it writes. The folders inside `server` are where the others are mounted.
 INSTANCE_DIRS = ("generated/cfg", "generated/content", "generated/system",
                  "server/content", "server/system")
+CONFIG_MOUNT = "/config"            # generated/cfg, in the container
+CSP_TRACKS = "content/tracks/csp"
 IMAGE_SETTING = "AC_SERVER_IMAGE"
 EDIT_TEMPLATE = "edit_ac.html"
 HAS_ROSTER = False
@@ -54,6 +57,19 @@ LOG_HINT = ("AssettoServer logs joins, laps, chat and collisions. It also keeps 
 # is the server itself.
 ADMIN_PASSWORD_MIN = 8
 MAX_SLOTS = 254
+LEGAL_TYRES_MAX = 255       # bytes: their length is sent as one
+
+# Custom Shaders Patch, by build number. Below the first it does not know the
+# options that go in the track's name; below the second, a welcome message longer
+# than WELCOME_MAX characters crashes the player's game. CSP's extra options travel
+# hidden in that message. WELCOME_LIMIT is what fits in a packet at all.
+CSP_TRACK_OPTIONS = 2000
+CSP_LONG_WELCOME = 1937
+WELCOME_MAX = 2039
+WELCOME_LIMIT = 16_000
+# What AssettoServer adds to both: its notice, a separator, two tweaks and a script
+# came to between 334 and 367 characters. The rest is room for a plugin's options.
+WELCOME_OVERHEAD = 500
 
 STOCK_WEATHER = [
     ("3_clear", "Clear"),
@@ -117,6 +133,8 @@ FIELDS: list[Field] = [
           help="Needs all three ports reachable from the internet."),
     Field("Server.Description", "Description", "area", "Server",
           help="Shown on the server's page in Content Manager."),
+    Field("Server.WelcomeMessage", "Welcome message", "area", "Server",
+          help="Shown to players when they join."),
 
     Field("Event.StartTime", "Time of day", "time", "Event",
           help="Between 08:00 and 18:00, unless every player has Custom Shaders "
@@ -131,12 +149,18 @@ FIELDS: list[Field] = [
           options=WEATHER_FX),
     Field("Event.Ambient", "Air temperature (°C)", "int", "Event",
           minimum=0, maximum=60),
+    Field("Event.AmbientVariation", "Air, vary by up to (°C)", "int", "Event",
+          minimum=0, maximum=20, help="Either way, at random when the server starts."),
     Field("Event.RoadOffset", "Road, warmer by (°C)", "int", "Event",
           minimum=-20, maximum=40),
+    Field("Event.RoadVariation", "Road, vary by up to (°C)", "int", "Event",
+          minimum=0, maximum=20),
     Field("Event.WindMin", "Wind from (km/h)", "int", "Event", minimum=0, maximum=100),
     Field("Event.WindMax", "Wind to (km/h)", "int", "Event", minimum=0, maximum=100),
     Field("Event.WindDirection", "Wind direction (°)", "int", "Event",
           minimum=0, maximum=359),
+    Field("Event.WindVariation", "Direction, vary by up to (°)", "int", "Event",
+          minimum=0, maximum=180),
     Field("Event.Grip", "Track grip (%)", "int", "Event", minimum=0, maximum=100),
 
     Field("Sessions.Practice.Enabled", "Practice", "bool", "Sessions"),
@@ -156,6 +180,14 @@ FIELDS: list[Field] = [
           "Race", minimum=0, maximum=3600),
     Field("Sessions.Race.ResultScreen", "Results screen (s)", "int", "Race",
           minimum=0, maximum=3600),
+    Field("Sessions.Race.ExtraLap", "One more lap when time is up", "bool", "Race",
+          help="Only for a race by time."),
+    Field("Sessions.Race.PitFrom", "Pit window opens", "int", "Race",
+          minimum=0, maximum=1440,
+          help="At this lap, or minute of a race by time. Drivers must stop in the "
+               "window."),
+    Field("Sessions.Race.PitTo", "Pit window closes", "int", "Race",
+          minimum=0, maximum=1440, help="0 is no mandatory stop."),
     Field("Sessions.Race.Open", "Joining allowed during a race", "bool", "Race"),
 
     Field("Realism.Abs", "ABS", "select", "Realism", options=ASSIST),
@@ -168,10 +200,28 @@ FIELDS: list[Field] = [
     Field("Realism.TyresOut", "Tyres allowed off track", "int", "Realism",
           minimum=-1, maximum=4, help="-1 allows any number."),
     Field("Realism.JumpStart", "Jump start", "select", "Realism", options=JUMP_START),
+    Field("Realism.Tyres", "Allowed tyres", "text", "Realism",
+          help="Short names from the game, such as SM, ST. Every car needs one of "
+               "them. Empty allows all."),
+    Field("Realism.NoCutPenalty", "No penalty for cutting", "bool", "Realism"),
     Field("Realism.Stability", "Stability control allowed", "bool", "Realism"),
     Field("Realism.AutoClutch", "Automatic clutch allowed", "bool", "Realism"),
     Field("Realism.TyreBlankets", "Tyre blankets", "bool", "Realism"),
     Field("Realism.VirtualMirror", "Virtual mirror forced on", "bool", "Realism"),
+
+    Field("Csp.Required", "Players need Custom Shaders Patch", "bool", "Csp",
+          help="Without it, the track shows as missing."),
+    Field("Csp.MinVersion", "Oldest version allowed", "int", "Csp",
+          minimum=0, maximum=99_999,
+          help="The version ID in Content Manager, under Settings, Custom Shaders "
+               "Patch: 2651 is 0.2.0. 0 allows any."),
+    Field("Csp.CarPhysics", "Extended car physics", "bool", "Csp"),
+    Field("Csp.TrackPhysics", "Extended track physics", "bool", "Csp"),
+    Field("Csp.HidePitCrew", "Hide the pit crew", "bool", "Csp",
+          help="Loads faster."),
+    Field("Csp.ExtraOptions", "Extra options", "area", "Csp",
+          help="CSP's server options, as INI text. They also reach players when the "
+               "patch is not required, if they have it."),
 
     Field("Options.SteamAuth", "Check Steam logins", "bool", "Options",
           help="Refuses players using someone else's Steam ID. They need Content "
@@ -196,6 +246,10 @@ CAR_NUMBERS = [
     ("Restrictor", "restrictor", 0, 100),
 ]
 
+# Under Event: the config key and form name -> (what it adds to, its choices).
+MORE_WEATHER = {"MoreWeather": ("Weather", STOCK_WEATHER),
+                "MoreWeatherFx": ("WeatherFxType", WEATHER_FX)}
+
 
 # -- install ---------------------------------------------------------------
 
@@ -218,20 +272,27 @@ def default_config() -> dict:
         "Server": {"Name": "New Assetto Corsa Server", "Password": "",
                    "AdminPassword": secrets.token_urlsafe(12), "TcpPort": 9600,
                    "UdpPort": 9600, "HttpPort": 8081, "RegisterToLobby": False,
-                   "Description": ""},
+                   "Description": "", "WelcomeMessage": ""},
         "Event": {"Track": "magione", "Layout": "", "StartTime": "13:00",
                   "TimeMultiplier": 1, "WeatherFx": False, "Weather": "3_clear",
-                  "WeatherFxType": "15", "Ambient": 22, "RoadOffset": 8,
-                  "WindMin": 0, "WindMax": 5, "WindDirection": 0, "Grip": 98},
+                  "WeatherFxType": "15",
+                  # More to pick from at random, next to the one above.
+                  "MoreWeather": [], "MoreWeatherFx": [],
+                  "Ambient": 22, "AmbientVariation": 0,
+                  "RoadOffset": 8, "RoadVariation": 0, "WindMin": 0, "WindMax": 5,
+                  "WindDirection": 0, "WindVariation": 0, "Grip": 98},
         "Sessions": {
             "Practice": {"Enabled": True, "Minutes": 60},
             "Qualify": {"Enabled": False, "Minutes": 15},
             "Race": {"Enabled": False, "Laps": 10, "Minutes": 0, "Wait": 60,
-                     "OverTime": 180, "ResultScreen": 60, "Open": False}},
+                     "OverTime": 180, "ResultScreen": 60, "PitFrom": 0, "PitTo": 0,
+                     "ExtraLap": False, "Open": False}},
         "Realism": {"Abs": "1", "TractionControl": "1", "Fuel": 100, "TyreWear": 100,
-                    "Damage": 100, "TyresOut": 2, "JumpStart": "0",
-                    "Stability": False, "AutoClutch": True, "TyreBlankets": True,
+                    "Damage": 100, "TyresOut": 2, "JumpStart": "0", "Tyres": "",
+                    "NoCutPenalty": False, "Stability": False, "AutoClutch": True, "TyreBlankets": True,
                     "VirtualMirror": False},
+        "Csp": {"Required": False, "MinVersion": 0, "CarPhysics": False,
+                "TrackPhysics": False, "HidePitCrew": False, "ExtraOptions": ""},
         "Options": {"SteamAuth": False, "MissingCarChecksums": False,
                     "MissingTrackParams": True, "Ai": False, "AiMaxPlayers": 0},
         "Cars": {"abarth500": {"Slots": 10}},
@@ -279,6 +340,9 @@ def apply_form(cfg: dict, form: dict[str, list[str]]) -> dict:
         track, _, layout = choice.partition("|")
         cfg.setdefault("Event", {}).update(Track=track, Layout=layout)
 
+    for name in MORE_WEATHER:
+        set_path(cfg, f"Event.{name}", list(form.get(name, [])))
+
     cars = cfg.setdefault("Cars", {})
     for name in form:
         if not name.startswith("slots."):
@@ -287,8 +351,11 @@ def apply_form(cfg: dict, form: dict[str, list[str]]) -> dict:
         entry = {key: _whole(first(f"{label}.{car_id}"), f"{label.title()} of {car_id}")
                  for key, label, _low, _high in CAR_NUMBERS}
         entry["Ai"] = first(f"ai.{car_id}") or "none"
+        if reserved := _steam_ids(first(f"reserved.{car_id}")):
+            entry["Reserved"] = reserved
         # A car with nothing set is just one that is not used.
-        if any(entry[key] for key, *_ in CAR_NUMBERS) or entry["Ai"] != "none":
+        if any(entry[key] for key, *_ in CAR_NUMBERS) or reserved \
+                or entry["Ai"] != "none":
             cars[car_id] = entry
         else:
             cars.pop(car_id, None)
@@ -338,8 +405,55 @@ def slots(cfg: dict) -> dict[str, dict]:
             continue
         numbers = {key: _int(entry.get(key)) for key, *_ in CAR_NUMBERS}
         if numbers["Slots"] > 0:
-            grid[car_id] = {**numbers, "Ai": entry.get("Ai") or "none"}
+            grid[car_id] = {**numbers, "Ai": entry.get("Ai") or "none",
+                            "Reserved": _steam_ids(entry.get("Reserved"))}
     return grid
+
+
+def _steam_ids(raw) -> list[str]:
+    """The Steam IDs a car's slots are kept for, from the form's text or a config's
+    list. validate() says when one is not a Steam ID."""
+    parts = raw if isinstance(raw, list) else re.split(r"[\s,;]+", str(raw or ""))
+    return list(dict.fromkeys(str(part) for part in parts if part))
+
+
+def _weathers(cfg: dict) -> list[str]:
+    """The weathers the server picks one of, by the ids of the list in use."""
+    more = "MoreWeatherFx" if value(cfg, "Event.WeatherFx") else "MoreWeather"
+    main, _choices = MORE_WEATHER[more]
+    extra = value(cfg, f"Event.{more}")
+    return list(dict.fromkeys(
+        [str(value(cfg, f"Event.{main}")),
+         *(str(one) for one in (extra if isinstance(extra, list) else []))]))
+
+
+def _tyres(cfg: dict) -> str:
+    """LEGAL_TYRES: short names between semicolons, however they were typed."""
+    names = re.split(r"[;,]", str(value(cfg, "Realism.Tyres")))
+    return ";".join(name.strip() for name in names if name.strip())
+
+
+def _csp_track_prefix(cfg: dict) -> str:
+    """What goes before a track's id to require Custom Shaders Patch.
+
+    Content Manager's own way: `csp/<version>/../<options>/../<track>`. A game
+    without the patch does not find that track, and the patch reads the rest."""
+    if not value(cfg, "Csp.Required"):
+        return ""
+    prefix = f"csp/{_int(value(cfg, 'Csp.MinVersion'))}/../"
+    if options := sum(bit for name, bit in (("CarPhysics", 1), ("TrackPhysics", 2),
+                                            ("HidePitCrew", 4))
+                      if value(cfg, f"Csp.{name}")):
+        prefix += f"{chr(ord('A') + options)}/../"
+    return prefix
+
+
+def _welcome_length(cfg: dict) -> int:
+    """About how long the message is that a player is sent on joining: the welcome
+    message, and CSP's extra options packed behind it."""
+    options = str(value(cfg, "Csp.ExtraOptions")).encode()
+    packed = len(zlib.compress(options)) * 4 // 3 if options else 0
+    return len(str(value(cfg, "Server.WelcomeMessage"))) + packed + WELCOME_OVERHEAD
 
 
 def _object(raw) -> dict:
@@ -409,7 +523,8 @@ def validate(cfg: dict, game_dir: Path | None,
 
     content = ac_content.available(game_dir, mods_dir)
     layout, track_errors = _track_errors(cfg, content)
-    return (errors + track_errors + _car_errors(cfg, content, layout)
+    return (errors + _csp_errors(cfg) + track_errors
+            + _car_errors(cfg, content, layout) + _reserved_errors(cfg)
             + _traffic_errors(cfg, layout) + _link_errors(cfg))
 
 
@@ -448,6 +563,28 @@ def _text_errors(cfg: dict) -> list[str]:
                 errors.append(f"{field.label} must be plain text on one line")
     if len(str(value(cfg, "Server.AdminPassword"))) < ADMIN_PASSWORD_MIN:
         errors.append(f"Admin password must be at least {ADMIN_PASSWORD_MIN} characters")
+    if len(_tyres(cfg).encode()) > LEGAL_TYRES_MAX:
+        errors.append(f"Allowed tyres must be at most {LEGAL_TYRES_MAX} characters")
+    return errors
+
+
+def _csp_errors(cfg: dict) -> list[str]:
+    errors = []
+    required = value(cfg, "Csp.Required")
+    version = _int(value(cfg, "Csp.MinVersion")) if required else 0
+    if required and version < CSP_TRACK_OPTIONS and any(
+            value(cfg, f"Csp.{name}")
+            for name in ("CarPhysics", "TrackPhysics", "HidePitCrew")):
+        errors.append("Extended physics and hiding the pit crew need the oldest "
+                      f"version allowed to be {CSP_TRACK_OPTIONS} or newer")
+    length = _welcome_length(cfg)
+    if length > WELCOME_LIMIT:
+        errors.append("The welcome message and the extra options are too long together")
+    elif length > WELCOME_MAX and version < CSP_LONG_WELCOME:
+        errors.append(
+            "The welcome message and the extra options are too long together: they "
+            "would crash the game of players with an old Custom Shaders Patch or "
+            f"none. Shorten them, or require version {CSP_LONG_WELCOME} or newer")
     return errors
 
 
@@ -474,6 +611,11 @@ def _field_errors(cfg: dict) -> list[str]:
         if field.kind == "select" and value(cfg, field.path) not in dict(field.options):
             errors.append(f"{field.label} has an unknown value "
                           f"{value(cfg, field.path)!r}")
+    for name, (_main, choices) in MORE_WEATHER.items():
+        extra = value(cfg, f"Event.{name}")
+        known = dict(choices)
+        if not isinstance(extra, list) or any(str(one) not in known for one in extra):
+            errors.append(f"Event.{name} has an unknown value {extra!r}")
     if _start_seconds(cfg) is None:
         errors.append(f"Time of day {value(cfg, 'Event.StartTime')!r} is not a "
                       "24-hour HH:MM time")
@@ -502,6 +644,15 @@ def _session_errors(cfg: dict) -> list[str]:
             and _int(value(cfg, "Sessions.Practice.Minutes")) == 0:
         errors.append("Practice without an end never reaches the next session: give "
                       "it a number of minutes")
+    if "Race" in enabled:
+        opens, closes = (_int(value(cfg, f"Sessions.Race.{name}"))
+                         for name in ("PitFrom", "PitTo"))
+        length = _int(value(cfg, "Sessions.Race.Laps")) \
+            or _int(value(cfg, "Sessions.Race.Minutes"))
+        if closes < opens:
+            errors.append("The pit window must not close before it opens")
+        elif closes and length and opens >= length:
+            errors.append("The pit window must open before the race ends")
     return errors
 
 
@@ -542,6 +693,22 @@ def _car_errors(cfg: dict, content: Content, layout: Layout | None) -> list[str]
         errors.append(f"{total} slots is more than a server can have ({MAX_SLOTS})")
     elif layout is not None and layout.pits and total > layout.pits:
         errors.append(f"{total} slots is more than this track's {layout.pits} pits")
+    return errors
+
+
+def _reserved_errors(cfg: dict) -> list[str]:
+    errors = []
+    for car_id, car in slots(cfg).items():
+        errors += [f"{steam_id!r}, a reserved slot of {car_id!r}, is not a Steam ID: "
+                   "those are 17 digits and start with 7656119"
+                   for steam_id in car["Reserved"]
+                   if not re.match(r"7656119\d{10}\Z", steam_id)]
+        if len(car["Reserved"]) > car["Slots"]:
+            errors.append(f"Car {car_id!r} has {car['Slots']} slots, fewer than the "
+                          f"{len(car['Reserved'])} players they are reserved for")
+        if car["Reserved"] and car["Ai"] == "fixed" and value(cfg, "Options.Ai"):
+            errors.append(f"The slots of {car_id!r} are for traffic only, so none can "
+                          "be reserved for a player")
     return errors
 
 
@@ -593,6 +760,11 @@ def config_files(cfg: dict, content: Content) -> dict[str, str]:
     files = {"server_cfg.ini": _ini(_server_cfg(cfg)),
              "entry_list.ini": _ini(_entry_list(cfg, content)),
              "extra_cfg.yml": _extra_cfg(cfg)}
+    if message := str(value(cfg, "Server.WelcomeMessage")).strip():
+        # Tabs are how CSP's options are told from the message they are hidden in.
+        files["welcome.txt"] = message.replace("\t", " ")
+    if options := str(value(cfg, "Csp.ExtraOptions")).strip():
+        files["csp_extra_options.ini"] = options + "\n"
     if links := _content_links(cfg):
         files["cm_content/content.json"] = json.dumps(links, indent=2,
                                                       ensure_ascii=False)
@@ -606,15 +778,14 @@ def _server_cfg(cfg: dict) -> dict[str, dict]:
     grid = slots(cfg)
     # The game's own scale: 0 at 13:00, and 16 degrees an hour.
     sun_angle = 16 * ((_start_seconds(cfg) or 0) - 13 * 3600) / 3600
-    graphics = str(get("Event.Weather"))
-    if get("Event.WeatherFx"):
-        graphics = f"3_clear_type={get('Event.WeatherFxType')}"
+    laps = _int(get("Sessions.Race.Laps"))
+    tyres = _tyres(cfg)
 
     sections = {
         "SERVER": {
             "NAME": get("Server.Name"),
             "CARS": ";".join(grid),
-            "TRACK": get("Event.Track"),
+            "TRACK": _csp_track_prefix(cfg) + str(get("Event.Track")),
             "CONFIG_TRACK": get("Event.Layout"),
             "SUN_ANGLE": sun_angle,
             "PASSWORD": get("Server.Password"),
@@ -640,22 +811,35 @@ def _server_cfg(cfg: dict) -> dict[str, dict]:
             "START_RULE": get("Realism.JumpStart"),
             "RACE_OVER_TIME": get("Sessions.Race.OverTime"),
             "RESULT_SCREEN_TIME": get("Sessions.Race.ResultScreen"),
+            "RACE_PIT_WINDOW_START": get("Sessions.Race.PitFrom"),
+            "RACE_PIT_WINDOW_END": get("Sessions.Race.PitTo"),
+            "RACE_EXTRA_LAP": bool(get("Sessions.Race.ExtraLap")) and not laps,
+            "RACE_GAS_PENALTY_DISABLED": bool(get("Realism.NoCutPenalty")),
             "MAX_BALLAST_KG": max((car["Ballast"] for car in grid.values()), default=0),
+            **({"LEGAL_TYRES": tyres} if tyres else {}),
+            # A path as the container sees it. The server reads this one from its
+            # working directory, not from beside this file as it does the others.
+            **({"WELCOME_MESSAGE": f"{CONFIG_MOUNT}/welcome.txt"}
+               if str(get("Server.WelcomeMessage")).strip() else {}),
         },
         # The server keeps the grip at what a session starts with.
         "DYNAMIC_TRACK": {"SESSION_START": get("Event.Grip")},
-        "WEATHER_0": {
-            "GRAPHICS": graphics,
+    }
+    # The server picks one of these when it starts, and its numbers around the base
+    # ones. It takes a variation as the whole width, not as so much either way.
+    for number, weather in enumerate(_weathers(cfg)):
+        sections[f"WEATHER_{number}"] = {
+            "GRAPHICS": (f"3_clear_type={weather}" if get("Event.WeatherFx")
+                         else weather),
             "BASE_TEMPERATURE_AMBIENT": get("Event.Ambient"),
             "BASE_TEMPERATURE_ROAD": get("Event.RoadOffset"),
-            "VARIATION_AMBIENT": 0,
-            "VARIATION_ROAD": 0,
+            "VARIATION_AMBIENT": 2 * _int(get("Event.AmbientVariation")),
+            "VARIATION_ROAD": 2 * _int(get("Event.RoadVariation")),
             "WIND_BASE_SPEED_MIN": get("Event.WindMin"),
             "WIND_BASE_SPEED_MAX": get("Event.WindMax"),
             "WIND_BASE_DIRECTION": get("Event.WindDirection"),
-            "WIND_VARIATION_DIRECTION": 0,
-        },
-    }
+            "WIND_VARIATION_DIRECTION": 2 * _int(get("Event.WindVariation")),
+        }
 
     # A session exists when its section does.
     enabled = _sessions(cfg)
@@ -667,7 +851,6 @@ def _server_cfg(cfg: dict) -> dict[str, dict]:
         sections["QUALIFY"] = {"NAME": "Qualifying", "IS_OPEN": True,
                                "TIME": get("Sessions.Qualify.Minutes")}
     if "Race" in enabled:
-        laps = _int(get("Sessions.Race.Laps"))
         sections["RACE"] = {
             "NAME": "Race", "LAPS": laps,
             # Laps win: a race with both is one of laps to the server too.
@@ -679,7 +862,9 @@ def _server_cfg(cfg: dict) -> dict[str, dict]:
 
 def _entry_list(cfg: dict, content: Content) -> dict[str, dict]:
     """One [CAR_n] per slot. The server stops at the first missing number, so they
-    are contiguous. Each car's skins are dealt out in turn."""
+    are contiguous. Each car's skins are dealt out in turn, and its first slots are
+    the reserved ones: players get the first free slot they may have, and one with a
+    reservation should not take a slot that is open to all."""
     entries: dict[str, dict] = {}
     traffic = value(cfg, "Options.Ai")
     for car_id, entry in slots(cfg).items():
@@ -691,6 +876,8 @@ def _entry_list(cfg: dict, content: Content) -> dict[str, dict]:
                 "SKIN": skins[number % len(skins)] if skins else "",
                 "BALLAST": entry["Ballast"],
                 "RESTRICTOR": entry["Restrictor"],
+                **({"GUID": entry["Reserved"][number]}
+                   if number < len(entry["Reserved"]) else {}),
                 **({"AI": entry["Ai"]} if traffic else {}),
             }
     return entries
@@ -777,7 +964,13 @@ def place_files(directory: Path, cfg: dict, game_dir: Path, mods_dir: Path) -> N
     for where, source in _content_files(cfg, content, game_dir).items():
         path = staging / where
         path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, path)
+        if where.startswith(f"{CSP_TRACKS}/") and path.name == "surfaces.ini":
+            # As Content Manager does: what the patch loads for such a track differs
+            # by this, and players' copies are compared with the server's.
+            path.write_bytes(source.read_bytes().replace(b"[SURFACE_0]",
+                                                         b"[CSPFACE_0]"))
+        else:
+            shutil.copyfile(source, path)
 
     shutil.rmtree(target, ignore_errors=True)
     staging.replace(target)
@@ -797,8 +990,14 @@ def _content_files(cfg: dict, content: Content, game_dir: Path) -> dict[str, Pat
         found = ac_content.track_files(track.path, layout)
         if value(cfg, "Options.Ai"):
             found |= ac_content.ai_files(track.path, layout)
-        files |= {f"content/tracks/{track.id}/{where}": path
-                  for where, path in found.items()}
+        # The server resolves `csp/<version>/../<track>` to `csp/<track>`. Content
+        # Manager puts only surfaces.ini there, so the models are not compared.
+        base = "content/tracks"
+        if value(cfg, "Csp.Required"):
+            base = CSP_TRACKS
+            found = {where: path for where, path in found.items()
+                     if not PurePosixPath(where).name.startswith("models")}
+        files |= {f"{base}/{track.id}/{where}": path for where, path in found.items()}
     return files
 
 
@@ -822,7 +1021,7 @@ def container(settings: Settings, instance_id: str, host_library: str) -> Contai
     return ContainerSpec(
         volumes={
             f"{base}/server": {"bind": "/data", "mode": "rw"},
-            f"{base}/generated/cfg": {"bind": "/config", "mode": "ro"},
+            f"{base}/generated/cfg": {"bind": CONFIG_MOUNT, "mode": "ro"},
             f"{base}/generated/content": {"bind": "/data/content", "mode": "ro"},
             f"{base}/generated/system": {"bind": "/data/system", "mode": "ro"},
         },
@@ -870,7 +1069,14 @@ def edit_context(cfg: dict, content: dict) -> dict:
         "lost_cars": {car.id for car in lost},
         "car_state": {car_id: entry for car_id, entry in grid.items()
                       if isinstance(entry, dict)},
+        "reserved": {car_id: ", ".join(_steam_ids(_object(entry).get("Reserved")))
+                     for car_id, entry in grid.items()},
         "ai_modes": AI_MODES,
+        "more_weather": [
+            (name, choices, name == "MoreWeatherFx",
+             [str(one) for one in picked] if isinstance(picked, list) else [])
+            for name, (_main, choices) in MORE_WEATHER.items()
+            for picked in [value(cfg, f"Event.{name}")]],
         "tracks": content["tracks"],
         "layout_label": layout_label,
         "track": value(cfg, "Event.Track"),

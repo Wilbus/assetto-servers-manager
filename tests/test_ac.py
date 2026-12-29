@@ -19,7 +19,15 @@ from app.games import ac, ac_content
 from app.instances import InstanceError, InstanceStore
 from app.mods import ModError
 from fakes import StubDockerClient, StubGameServer
-from helpers import AC_CAR, AC_TRACK, FIXTURE_AC_GAME, ac_form, add_ac_mod
+from helpers import (
+    AC_CAR,
+    AC_TRACK,
+    AVA,
+    FIXTURE_AC_GAME,
+    SAM,
+    ac_form,
+    add_ac_mod,
+)
 
 
 def config(**sections) -> dict:
@@ -207,6 +215,10 @@ ALLOWED_TYRES_OUT=2
 START_RULE=0
 RACE_OVER_TIME=90
 RESULT_SCREEN_TIME=45
+RACE_PIT_WINDOW_START=0
+RACE_PIT_WINDOW_END=0
+RACE_EXTRA_LAP=0
+RACE_GAS_PENALTY_DISABLED=0
 MAX_BALLAST_KG=40
 
 [DYNAMIC_TRACK]
@@ -248,6 +260,76 @@ def test_a_race_with_laps_is_not_also_a_timed_one() -> None:
     assert "LAPS=5\nTIME=0\n" in files(config(Sessions={"Race": race}))["server_cfg.ini"]
 
 
+@pytest.mark.parametrize("laps, extra", [(0, 1), (5, 0)])
+def test_race_rules(laps: int, extra: int) -> None:
+    race = {"Enabled": True, "Laps": laps, "Minutes": 20, "PitFrom": 2, "PitTo": 4,
+            "ExtraLap": True}
+    cfg = config(Sessions={"Race": race},
+                 Realism={"NoCutPenalty": True, "Tyres": " SM, ST;H; "})
+    assert errors(cfg) == []
+    text = files(cfg)["server_cfg.ini"]
+    # The extra lap is for a race by time: one by laps has its number.
+    assert (f"RACE_PIT_WINDOW_START=2\nRACE_PIT_WINDOW_END=4\nRACE_EXTRA_LAP={extra}\n"
+            "RACE_GAS_PENALTY_DISABLED=1\n") in text
+    assert "\nLEGAL_TYRES=SM;ST;H\n" in text
+
+
+def sections(text: str, name: str) -> list[str]:
+    return [part for part in text.split("\n\n") if part.startswith(f"[{name}")]
+
+
+def test_weather_varies_by_so_much_either_way() -> None:
+    weather, = sections(files(config(Event={
+        "AmbientVariation": 3, "RoadVariation": 2, "WindVariation": 45,
+    }))["server_cfg.ini"], "WEATHER_")
+    # The server takes the whole width.
+    assert "VARIATION_AMBIENT=6\nVARIATION_ROAD=4\n" in weather
+    assert "WIND_VARIATION_DIRECTION=90" in weather
+
+
+def test_the_server_can_pick_from_several_weathers() -> None:
+    event = {"MoreWeather": ["6_mid_clouds", "3_clear"], "MoreWeatherFx": ["7"]}
+    cfg = config(Event=event)
+    assert errors(cfg) == []
+
+    def graphics() -> list[str]:
+        found = sections(files(cfg)["server_cfg.ini"], "WEATHER_")
+        assert [part.split("]")[0] for part in found] == [
+            f"[WEATHER_{number}" for number in range(len(found))]
+        return [part.split("\n")[1] for part in found]
+
+    assert graphics() == ["GRAPHICS=3_clear", "GRAPHICS=6_mid_clouds"]
+    cfg["Event"]["WeatherFx"] = True        # which has a list of its own
+    assert graphics() == ["GRAPHICS=3_clear_type=15", "GRAPHICS=3_clear_type=7"]
+
+
+def test_the_welcome_message_and_csp_options_are_files_of_their_own() -> None:
+    cfg = config()
+    assert set(files(cfg)) == {"server_cfg.ini", "entry_list.ini", "extra_cfg.yml"}
+    assert "WELCOME_MESSAGE" not in files(cfg)["server_cfg.ini"]
+    cfg["Server"]["WelcomeMessage"] = "Hello,\n\tdrive clean"
+    cfg["Csp"]["ExtraOptions"] = "[PITS_SPEED_LIMITER]\nSPEED_KMH = 60"
+    written = files(cfg)
+    assert "\nWELCOME_MESSAGE=/config/welcome.txt\n" in written["server_cfg.ini"]
+    assert written["welcome.txt"] == "Hello,\n drive clean"
+    assert written["csp_extra_options.ini"] == "[PITS_SPEED_LIMITER]\nSPEED_KMH = 60\n"
+
+
+@pytest.mark.parametrize("csp, track", [
+    ({"Required": False, "MinVersion": 2651, "CarPhysics": True}, "magione"),
+    ({"Required": True}, "csp/0/../magione"),
+    ({"Required": True, "MinVersion": 1937}, "csp/1937/../magione"),
+    ({"Required": True, "MinVersion": 2651, "CarPhysics": True},
+     "csp/2651/../B/../magione"),
+    ({"Required": True, "MinVersion": 2651, "CarPhysics": True, "TrackPhysics": True,
+      "HidePitCrew": True}, "csp/2651/../H/../magione"),
+])
+def test_requiring_csp_goes_in_the_tracks_name(csp: dict, track: str) -> None:
+    cfg = config(Csp=csp)
+    assert errors(cfg) == []
+    assert f"\nTRACK={track}\n" in files(cfg)["server_cfg.ini"]
+
+
 def test_weather_fx_goes_in_the_graphics_name() -> None:
     cfg = config(Event={"WeatherFx": True, "WeatherFxType": "7"})
     written = files(cfg)
@@ -265,6 +347,16 @@ def test_entry_list_has_a_numbered_slot_each_and_deals_out_the_skins(mods) -> No
         "[CAR_2]\nMODEL=my_car\nSKIN=01_red\nBALLAST=20\nRESTRICTOR=5\n\n"
         "[CAR_3]\nMODEL=ks_ferrari_488_gt3\nSKIN=")
     assert "abarth500" not in text and "CAR_4" not in text
+
+
+def test_reserved_slots_come_first() -> None:
+    cfg = config(Cars={"abarth500": {"Slots": 3, "Reserved": [AVA, SAM]},
+                       "ks_ferrari_488_gt3": {"Slots": 1, "Reserved": [AVA]}})
+    assert errors(cfg) == []
+    text = files(cfg)["entry_list.ini"]
+    assert [next((line for line in part.split("\n") if line.startswith("GUID=")), "")
+            for part in sections(text, "CAR_")] == [
+        f"GUID={AVA}", f"GUID={SAM}", "", f"GUID={AVA}"]
 
 
 def test_traffic_marks_the_slots_it_may_drive(mods) -> None:
@@ -365,6 +457,23 @@ def test_the_server_is_given_copies_of_just_what_it_uses(store, services, mods) 
     assert (directory / "server" / "admins.txt").read_text() == "the server's own"
 
 
+def test_requiring_csp_moves_what_the_server_reads(store, mods) -> None:
+    instance = store.create("AC", game="ac")
+    directory = store.dir_for(instance.id)
+    cfg = modded(Csp={"Required": True}, Options={"Ai": True},
+                 Cars={"my_car": {"Slots": 3, "Ai": "auto"}})
+    store.save_config(instance, cfg)
+    track = "content/tracks/csp/my_track"
+    assert placed(directory) == CONFIG_FILES | {
+        "system/data/surfaces.ini", "content/cars/my_car/data.acd",
+        f"{track}/gp/data/surfaces.ini", f"{track}/ai/fast_lane.ai"}
+    # Content Manager renames this section in the copy that is compared.
+    source = mods / "pack/content/tracks/my_track/gp/data/surfaces.ini"
+    assert b"[SURFACE_0]" in source.read_bytes()
+    assert (directory / f"generated/{track}/gp/data/surfaces.ini").read_bytes() == \
+        source.read_bytes().replace(b"[SURFACE_0]", b"[CSPFACE_0]")
+
+
 # -- what it refuses ---------------------------------------------------------- #
 
 
@@ -409,12 +518,47 @@ def test_a_new_server_is_ready_to_start() -> None:
     ({"Options": {"Ai": True}}, "no car is marked for it"),
     ({"Options": {"Ai": True}, "Cars": {"abarth500": {"Slots": 1, "Ai": "fixed"}}},
      "nobody could join"),
+    ({"Event": {"MoreWeather": ["9_sun"]}}, "MoreWeather has an unknown value"),
+    ({"Event": {"MoreWeatherFx": "7"}}, "MoreWeatherFx has an unknown value"),
+    ({"Realism": {"Tyres": "SM;" * 90}}, "Allowed tyres must be at most 255"),
+    ({"Realism": {"Tyres": "SM\nST"}}, "Allowed tyres must be plain text on one line"),
+    ({"Sessions": {"Race": {"Enabled": True, "Laps": 9, "PitFrom": 5, "PitTo": 3}}},
+     "The pit window must not close before it opens"),
+    ({"Sessions": {"Race": {"Enabled": True, "Laps": 9, "PitFrom": 9, "PitTo": 9}}},
+     "The pit window must open before the race ends"),
+    ({"Csp": {"Required": True, "TrackPhysics": True}}, "2000 or newer"),
+    ({"Csp": {"Required": True, "MinVersion": 1999, "HidePitCrew": True}},
+     "2000 or newer"),
+    ({"Server": {"WelcomeMessage": "x" * 1700}}, "would crash the game of players"),
+    # Only a required version says what players have.
+    ({"Server": {"WelcomeMessage": "x" * 1700}, "Csp": {"MinVersion": 1937}},
+     "would crash the game of players"),
+    ({"Server": {"WelcomeMessage": "x" * 16_000},
+      "Csp": {"Required": True, "MinVersion": 1937}}, "are too long together"),
+    ({"Cars": {"abarth500": {"Slots": 1, "Reserved": ["7656119"]}}},
+     "'7656119', a reserved slot of 'abarth500', is not a Steam ID"),
+    ({"Cars": {"abarth500": {"Slots": 1, "Reserved": [AVA, SAM]}}},
+     "has 1 slots, fewer than the 2 players"),
+    ({"Options": {"Ai": True},
+      "Cars": {"abarth500": {"Slots": 1, "Reserved": [AVA], "Ai": "fixed"}}},
+     "are for traffic only"),
     ({"Extra": {"AiParams": 5}}, "Extra.AiParams in assetto_corsa.json"),
     ({"Cars": {"abarth500": 3}}, "'abarth500' under Cars"),
 ])
 def test_what_would_not_run_is_refused(sections: dict, reason: str) -> None:
     assert any(reason in error for error in errors(config(**sections))), \
         errors(config(**sections))
+
+
+def test_a_long_welcome_message_needs_players_whose_game_can_take_it() -> None:
+    cfg = config(Server={"WelcomeMessage": "x" * 1700},
+                 Csp={"Required": True, "MinVersion": 1937})
+    assert errors(cfg) == []
+    assert errors(config(Server={"WelcomeMessage": "x" * 1500})) == []
+
+
+def test_a_pit_window_of_a_race_that_is_off_does_not_matter() -> None:
+    assert errors(config(Sessions={"Race": {"Enabled": False, "PitFrom": 5}})) == []
 
 
 def test_slots_are_held_to_the_pits_a_track_says_it_has(mods) -> None:
@@ -489,6 +633,17 @@ def test_the_form_sets_the_grid_the_track_and_the_links() -> None:
     assert cfg["Downloads"] == {
         "Cars": {"not_on_the_page": CAR_LINK},
         "Tracks": {"my_track": {"Url": "https://example.com/t.zip", "Version": "3.0"}}}
+
+
+def test_the_form_sets_reserved_slots_and_more_weathers() -> None:
+    cfg = config(Event={"MoreWeatherFx": ["7"]})
+    form = submitted(**{"reserved.abarth500": f" {AVA}, {SAM}\t{AVA};"})
+    ac.apply_form(cfg, form | {"MoreWeather": ["6_mid_clouds", "7_heavy_clouds"]})
+    assert cfg["Cars"]["abarth500"]["Reserved"] == [AVA, SAM]
+    assert cfg["Event"]["MoreWeather"] == ["6_mid_clouds", "7_heavy_clouds"]
+    assert cfg["Event"]["MoreWeatherFx"] == []      # none ticked
+    ac.apply_form(cfg, submitted(**{"reserved.abarth500": " "}))
+    assert "Reserved" not in cfg["Cars"]["abarth500"]
 
 
 def test_a_form_from_elsewhere_does_not_untick_everything() -> None:

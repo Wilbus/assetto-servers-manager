@@ -64,14 +64,22 @@ A new server is ready to start if the stock content is installed: practice at Ma
 ten slots of one car and a random admin password. Its settings page has:
 
 * **Track and weather.** *Use WeatherFX* gives rain and smooth changes, for players
-  with Custom Shaders Patch.
+  with Custom Shaders Patch. Under *More weathers to pick from*, tick others for the
+  server to choose from at random each time it starts. The *vary by* fields do the
+  same for temperatures and wind.
 * **Sessions.** AssettoServer calls qualifying and races experimental. Practice and
-  free roam are what it does best.
+  free roam are what it does best. A pit window makes every driver stop between two
+  laps, or two minutes of a race by time.
 * **Cars.** Give each car a number of slots. The count beside the heading compares
   the total with the track's pits, when the track says how many it has. Skins are
-  handed out by themselves.
+  handed out by themselves. Steam IDs under *Reserved for* each keep one of that
+  car's slots for that player, even when the server is otherwise full.
 * **Mod downloads.** Where players can get the mods this server uses; see
   [Letting players download them](#letting-players-download-them).
+* **Custom Shaders Patch.** Whether players need it, and which version at least. To
+  players without it, the track shows as missing. *Extra options* takes the patch's
+  [server options](https://github.com/ac-custom-shaders-patch/acc-extension-config/wiki/Misc-%E2%80%93-Server-extra-options),
+  such as teleport points or a pit speed limit.
 * **AI traffic**, on tracks that have an AI line. Pick which cars drive as traffic in
   the Cars table.
 

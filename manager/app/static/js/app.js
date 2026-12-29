@@ -302,6 +302,7 @@
         track: '',
         trackHasAi: false,
         weatherFx: false,
+        csp: false,
         traffic: false,
         cars: [],         // ids with a slot
         modsInUse: false,
@@ -318,6 +319,7 @@
           this.pits = Number(choice.dataset.pits) || 0;
           this.trackHasAi = !!choice.dataset.ai;
           this.weatherFx = input('Event.WeatherFx').checked;
+          this.csp = input('Csp.Required').checked;
           this.traffic = input('Options.Ai').checked;
           const used = this.rows.filter((row) => this.slotsOf(row) > 0);
           this.cars = used.map((row) => row.dataset.car);

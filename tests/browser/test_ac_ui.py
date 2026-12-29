@@ -22,6 +22,7 @@ EDITS = {
     "Server.HttpPort": (9821, 9822),
     "Server.RegisterToLobby": (True, False),
     "Server.Description": ("First\nsecond line", "</textarea><b>bold</b>"),
+    "Server.WelcomeMessage": ("Hello\nthere", "</textarea><i>hi</i>"),
     "Event.StartTime": ("09:15", "16:45"),
     "Event.TimeMultiplier": (2.5, 0),
     "Event.WeatherFx": (False, True),
@@ -32,6 +33,9 @@ EDITS = {
     "Event.WindMin": (1, 2),
     "Event.WindMax": (11, 12),
     "Event.WindDirection": (90, 270),
+    "Event.AmbientVariation": (3, 4),
+    "Event.RoadVariation": (5, 6),
+    "Event.WindVariation": (45, 180),
     "Event.Grip": (91, 92),
     "Sessions.Practice.Enabled": (True, False),
     "Sessions.Practice.Minutes": (21, 22),
@@ -43,6 +47,9 @@ EDITS = {
     "Sessions.Race.Wait": (51, 52),
     "Sessions.Race.OverTime": (101, 102),
     "Sessions.Race.ResultScreen": (61, 62),
+    "Sessions.Race.PitFrom": (2, 3),
+    "Sessions.Race.PitTo": (4, 5),
+    "Sessions.Race.ExtraLap": (True, False),
     "Sessions.Race.Open": (True, False),
     "Realism.Abs": ("0", "2"),
     "Realism.TractionControl": ("2", "0"),
@@ -51,10 +58,18 @@ EDITS = {
     "Realism.Damage": (51, 52),
     "Realism.TyresOut": (-1, 4),
     "Realism.JumpStart": ("1", "2"),
+    "Realism.Tyres": ("SM;M", 'S"T, <H>'),
+    "Realism.NoCutPenalty": (True, False),
     "Realism.Stability": (True, False),
     "Realism.AutoClutch": (False, True),
     "Realism.TyreBlankets": (False, True),
     "Realism.VirtualMirror": (True, False),
+    "Csp.Required": (True, True),       # the next four are only there with it
+    "Csp.MinVersion": (2100, 2651),
+    "Csp.CarPhysics": (True, False),
+    "Csp.TrackPhysics": (False, True),
+    "Csp.HidePitCrew": (True, False),
+    "Csp.ExtraOptions": ("[A]\nB = 1", "[C]\nD = </textarea>"),
     "Options.SteamAuth": (True, False),
     "Options.MissingCarChecksums": (True, False),
     "Options.MissingTrackParams": (False, True),
@@ -116,8 +131,10 @@ def test_every_field_is_saved_and_shown_back(signed_in, edit, services, server) 
     named = edit.eval_on_selector_all(
         "#ac-settings [name]", "nodes => nodes.map(node => node.name)")
     known = {name for name in named if name.partition(".")[0] not in
-             ("slots", "ballast", "restrictor", "ai", "download", "version")}
-    assert known == (set(EDITS) - {"display_name"}) | {"track", "ac_present"}
+             ("slots", "ballast", "restrictor", "reserved", "ai", "download",
+              "version")}
+    assert known == (set(EDITS) - {"display_name"}) | {
+        "track", "ac_present", "MoreWeather", "MoreWeatherFx"}
 
     signed_in.mark_page()
     for turn in (0, 1):
@@ -233,6 +250,46 @@ def test_choices_that_depend_on_a_switch(edit) -> None:
     expect(edit.get_by_test_id("no-ai-line")).to_be_hidden()
     edit.get_by_test_id("track").select_option("my_track|club")
     expect(edit.get_by_test_id("no-ai-line")).to_be_visible()
+
+
+def test_csp_options_show_when_it_is_required(signed_in, edit, services, server) -> None:
+    required, version = field(edit, "Csp.Required"), field(edit, "Csp.MinVersion")
+    physics = field(edit, "Csp.CarPhysics")
+    expect(version).to_be_hidden()
+    expect(field(edit, "Csp.ExtraOptions")).to_be_visible()
+    required.check()
+    physics.check()
+    edit.get_by_test_id("save").click()
+    expect(edit.get_by_test_id("errors")).to_contain_text("to be 2000 or newer")
+    version.fill("2651")
+    save(signed_in)
+    required.uncheck()
+    expect(version).to_be_hidden()
+    save(signed_in)
+    # Out of sight, not lost.
+    csp = services.store.load_config(server)["Csp"]
+    assert (csp["Required"], csp["MinVersion"], csp["CarPhysics"]) == (False, 2651, True)
+
+
+def test_more_weathers_and_reserved_slots(signed_in, edit, services, server) -> None:
+    more, fx = edit.get_by_test_id("MoreWeather"), edit.get_by_test_id("MoreWeatherFx")
+    expect(fx).to_be_hidden()
+    more.locator("summary").click()
+    more.get_by_label("Mid clouds").check()
+    field(edit, "reserved.my_car").fill("76561198000000001 76561198000000002")
+    save(signed_in)
+    cfg = services.store.load_config(server)
+    assert cfg["Event"]["MoreWeather"] == ["6_mid_clouds"]
+    assert cfg["Cars"]["my_car"]["Reserved"] == [
+        "76561198000000001", "76561198000000002"]
+
+    edit.reload()
+    expect(more.get_by_label("Mid clouds")).to_be_checked()     # open, as one is ticked
+    expect(field(edit, "reserved.my_car")).to_have_value(
+        "76561198000000001, 76561198000000002")
+    field(edit, "Event.WeatherFx").check()
+    expect(more).to_be_hidden()
+    expect(fx).to_be_visible()
 
 
 def test_mods_have_a_tab_for_each_game(signed_in) -> None:

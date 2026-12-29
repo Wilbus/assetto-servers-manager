@@ -439,6 +439,7 @@ server reads from it, on every save and start, and nothing reads that back:
 | `entry_list.ini` | One `[CAR_n]` per slot, contiguous: reading stops at the first gap. |
 | `extra_cfg.yml` | AssettoServer's settings, as JSON, which is YAML too. `Extra` in the document is merged in below what the form sets; each entry of `Plugins` is a `---` document tagged with the plugin's configuration class. |
 | `cm_content/content.json` | The download links. |
+| `welcome.txt`, `csp_extra_options.ini` | Only when there is something in them. |
 
 Things the server does that shaped this:
 
@@ -447,9 +448,19 @@ Things the server does that shaped this:
 * A slot's number is one byte and 255 is the server, hence `MAX_SLOTS`.
 * It exits with status 0 when it refuses its configuration. The entrypoint makes that
   1, or a server that failed to start would show as one that was stopped.
-* It reads `REVERSED_GRID_RACE_POSITIONS` and never uses it, so there is no field.
+* `REVERSED_GRID_RACE_POSITIONS` makes it run the race again without reversing the
+  grid, so there is no field.
 * It needs `EnableServerDetails` for `content.json` to be used at all, so that is
   always on.
+* It reads the path in `WELCOME_MESSAGE` from its working directory (`/data`), not from
+  beside `server_cfg.ini`, so the path written is the absolute one in the container.
+* It picks one `[WEATHER_n]` at random when it starts. It takes a variation as the whole
+  width around the base, while the form asks for so much either way: hence twice.
+* A joining player gets the first free slot they may have, so a car's reserved slots
+  (`GUID`) come first. Admins may have any.
+* `LEGAL_TYRES` is sent with its length in one byte, hence `LEGAL_TYRES_MAX`.
+* It never uses the voting, qualifying limit, grip gain or booking settings, nor locked
+  entry lists, fixed setups or driver names per slot, so there are no fields for them.
 * When it starts it asks ip-api.com for its public address and country, and downloads
   track locations from GitHub if it has none. Either failing is logged as an error and
   does not stop it, unless tracks without a known location are not allowed.
@@ -479,6 +490,28 @@ safe. Its bind mounts keep the old one until the restart, which mounts by path a
 
 `server/logs/` gets a file a day, kept 31 days by AssettoServer. The log size limit is
 Docker's and does not cover it.
+
+### Requiring Custom Shaders Patch
+
+There is no setting for it. As Content Manager does, it goes in the track's name:
+`csp/<version>/../<options>/../<track>`, where `<options>` is one letter, `A` plus 1 for
+extended car physics, 2 for track physics and 4 for no pit crew. A game without the
+patch does not find that track. The patch knows the letter from build 2000.
+
+The server resolves that path without looking whether `csp/<version>` exists, so it reads
+`content/tracks/csp/<track>`, and the files have to be there:
+
+* `surfaces.ini` with `[SURFACE_0]` renamed to `[CSPFACE_0]`, as Content Manager packs it.
+  Players' copies are compared with this one.
+* the AI lines, or there is no traffic.
+* not `models*.ini`: Content Manager leaves those out, so they are not compared.
+
+The extra options reach players packed (zlib, base64) behind 32 tabs in the welcome
+message. A message of more than 2039 characters, all told, crashes the game of players
+with a patch older than build 1937 or none. `_welcome_length` estimates it, and
+`_csp_errors` refuses one that is too long unless 1937 is required. AssettoServer adds
+334 to 367 characters of its own (measured with a client that joined and unpacked the
+message).
 
 ### Content
 
