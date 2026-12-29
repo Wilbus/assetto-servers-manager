@@ -20,7 +20,7 @@
       <button type="button" class="btn btn-sm" @click="setVisible(false)"
               data-testid="select-none">Clear shown</button>
       <label class="inline small"><input type="checkbox" x-model="selectedOnly"
-             @change.stop="filter()" data-testid="selected-only"> Selected only</label>
+             @input.stop @change.stop="filter()" data-testid="selected-only"> Selected only</label>
     </div>
     <div class="table-wrap tall">
       <table class="cars">
