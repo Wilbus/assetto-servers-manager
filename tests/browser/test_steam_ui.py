@@ -106,7 +106,7 @@ def test_validate_files_toggle_reaches_the_install(signed_in, services,
     calls = []
     monkeypatch.setattr(services.steam, "install_app", lambda **kw: calls.append(kw))
     page = signed_in.goto("/steam")
-    box = page.get_by_label("Validate files")
+    box = page.locator('[data-game="acevo"]').get_by_label("Validate files")
     for validate in (False, True, False):
         box.set_checked(validate)
         with page.expect_response("**/steam/install"):

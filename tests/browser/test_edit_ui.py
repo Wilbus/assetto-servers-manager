@@ -92,8 +92,11 @@ def test_car_filter_and_bulk_selection(signed_in, new_instance) -> None:
 
 def test_filtering_does_not_mark_the_form_dirty(signed_in, new_instance) -> None:
     page = open_edit(signed_in, new_instance())
-    page.get_by_test_id("car-filter").fill("alfa")
     page.get_by_test_id("selected-only").check()
+    page.get_by_test_id("car-filter").fill("alfa")
+    # Once this shows, whatever the clicks above set off has shown as well.
+    rows = page.get_by_test_id("cars").locator("tbody tr")
+    expect(rows.locator("visible=true")).to_have_count(2)
     expect(page.get_by_test_id("dirty")).to_be_hidden()
 
 

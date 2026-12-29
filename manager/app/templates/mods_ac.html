@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+{% from "components/ui.html" import icon, spinner %}
+{% block title %}Mods{% endblock %}
+{% block content %}
+{% include "_mods_head.html" %}
+
+<section class="card">
+  <h2>Upload a mod</h2>
+  <p class="muted" style="margin-top: -0.4rem">
+    A <code>.zip</code> with the folders of one or more cars or tracks. Unpack a
+    <code>.7z</code> or <code>.rar</code> first and zip its car or track folder: the
+    folder's name is the id players must have too. This copy is only for the servers,
+    so just the files they read are kept. Players get the mod from the download link on
+    a server's settings page.
+  </p>
+  <div class="dropzone">
+    <form method="post" action="/mods/upload" enctype="multipart/form-data"
+          hx-post="/mods/upload" hx-encoding="multipart/form-data"
+          hx-target="#mods-list" hx-select="#mods-list" hx-swap="outerHTML"
+          hx-disabled-elt="find button" data-reset-on-success data-testid="upload-form">
+      <input type="hidden" name="game" value="{{ tab }}">
+      <input type="file" name="archive" accept=".zip" required
+             aria-label="Mod file" data-testid="upload-file">
+      <button type="submit" class="btn btn-primary" data-testid="upload">
+        {{ icon('upload') }}{{ spinner() }}<span>Upload</span></button>
+      <progress value="0" max="100" hidden data-testid="upload-progress"></progress>
+    </form>
+  </div>
+</section>
+
+<div id="mods-list">
+{% if not packages %}
+  <div class="card empty-state" data-testid="no-mods">
+    {{ icon('package') }}
+    <h2>No mods installed</h2>
+    <p>Upload one above.</p>
+  </div>
+{% endif %}
+
+{% for package in packages %}
+  <section class="card" data-testid="package" data-package="{{ package.name }}">
+    <div class="card-head">
+      <h2>{{ package.name }}</h2>
+      <form method="post" action="/mods/delete" hx-post="/mods/delete"
+            hx-target="#mods-list" hx-select="#mods-list" hx-swap="outerHTML"
+            hx-confirm="{% if package.used_by %}{{ package.name }} is still used by {{ package.used_by|join(', ') }}. Those servers will refuse to start without it. Delete anyway?{% else %}Delete {{ package.name }}? Re-adding it means uploading it again.{% endif %}"
+            data-confirm-label="Delete" data-confirm-title="Delete mod">
+        <input type="hidden" name="game" value="{{ tab }}">
+        <input type="hidden" name="name" value="{{ package.name }}">
+        <button type="submit" class="btn btn-ghost btn-sm" data-testid="delete-package">
+          {{ icon('trash') }}<span>Delete</span></button>
+      </form>
+    </div>
+    <dl class="facts">
+      <div><dt>Kept</dt><dd>{{ (package.size / 1048576)|round(1) }} MB</dd></div>
+      <div><dt>Used by</dt><dd>{{ package.used_by|join(", ") if package.used_by else "—" }}</dd></div>
+    </dl>
+
+    {% for warning in package.warnings %}
+      <div class="alert alert-warn" style="margin-top: 0.9rem">{{ icon('alert') }}<p>{{ warning }}</p></div>
+    {% endfor %}
+
+    <div class="table-wrap" style="margin-top: 0.9rem">
+      <table>
+        <thead><tr><th>Name</th><th>ID</th><th>Version</th><th>Details</th></tr></thead>
+        <tbody>
+          {% for car in package.cars %}
+            <tr><td>{{ car.name }} <span class="tag">car</span></td>
+              <td class="mono">{{ car.id }}</td><td>{{ car.version or "—" }}</td>
+              <td>{{ car.skins|length }} skin{{ "" if car.skins|length == 1 else "s" }}</td></tr>
+          {% endfor %}
+          {% for track in package.tracks %}
+            <tr><td>{{ track.name }} <span class="tag">track</span></td>
+              <td class="mono">{{ track.id }}</td><td>{{ track.version or "—" }}</td>
+              <td>{% for layout in track.layouts %}
+                <div>{% if layout.id %}{{ layout.name }}: {% endif -%}
+                  {{ layout.pits ~ " pits" if layout.pits else "pits not given" }}
+                  {%- if layout.ai %}, AI line{% endif %}</div>
+              {% endfor %}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+{% endfor %}
+</div>
+{% endblock %}

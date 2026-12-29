@@ -1,10 +1,13 @@
-"""The central mod store: one directory per mod package under `data/mods`.
+"""A game's mod store: one directory per mod package, under `data/mods` for AC EVO
+and `data/mods-ac` for Assetto Corsa.
 
 This module deliberately knows nothing about cars. A package is a named directory
-of files; what those files *declare* is `games.acevo.mod_cars`'s business.
+of files; what those files *declare* is the game's business (`games.acevo.mod_cars`,
+`games.ac_content`). AC EVO's packages keep every file; Assetto Corsa's keep the few
+a server reads (`install_zip`'s `choose`). The rest of this is about AC EVO's.
 
 The store is not what any server reads. Each instance materialises its own flat
-subset of it -- see `InstanceStore.sync_mods`. Two reasons the runtime layout is
+subset of it -- see `InstanceStore.sync_files`. Two reasons the runtime layout is
 flat while the store is foldered:
 
 * ServerLauncher.dll scans the mods folder with a non-recursive `*.json` glob, so
@@ -20,6 +23,7 @@ import os
 import re
 import shutil
 import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -33,6 +37,11 @@ MAX_TOTAL_BYTES = 8 * 1024 * 1024 * 1024
 MAX_MEMBERS = 10_000
 
 UNSAFE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+# Picks what to keep of a zip: (name in the zip -> path in the package, empty
+# folders to make). Raises ModError for a zip that cannot be used.
+Choose = Callable[[list[str]], tuple[dict[str, Path], set[Path]]]
 
 
 class ModError(Exception):
@@ -55,7 +64,7 @@ class Package:
         mod guide warns about. Materialising flat makes that difference disappear.
 
         Dot-prefixed files are ours, not the mod's (see PROVENANCE). They must not
-        appear here: sync_mods links everything this returns straight into the
+        appear here: sync_files links everything this returns straight into the
         folder the server reads.
         """
         return sorted(p for p in self.path.rglob("*")
@@ -166,23 +175,44 @@ def install(mods_dir: Path, filename: str, source: Path) -> Package:
     return Package(name, target)
 
 
-def extract_zip(archive: Path, target: Path) -> None:
-    """Extract with the checks zipfile does not do for us.
+def install_zip(mods_dir: Path, filename: str, source: Path, choose: Choose) -> Package:
+    """Add the parts of a zip that `choose` picks as a new package. It appears in
+    the store only once it is complete."""
+    if Path(filename).suffix.lower() != ".zip":
+        raise ModError(
+            f"{filename!r} is not a .zip, the only kind of file that can be "
+            "uploaded here. Unpack it and zip its car or track folder.")
+    name = package_name(filename)
+    target = mods_dir / name
+    if target.exists():
+        raise ModError(f"A mod package called {name!r} already exists. Delete it "
+                       "first to replace it.")
+    mods_dir.mkdir(parents=True, exist_ok=True)
+    staging = mods_dir / f".{name}.tmp"
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir()
+    try:
+        extract_zip(source, staging, choose)
+        staging.replace(target)
+    except Exception:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    return Package(name, target)
+
+
+def extract_zip(archive: Path, target: Path, choose: Choose | None = None) -> None:
+    """Extract with the checks zipfile does not do for us, everything or just what
+    `choose` picks.
 
     `extractall` alone is not enough: it sanitises absolute paths and `..` but
-    happily writes symlinks, and it has no size ceiling.
+    happily writes symlinks, and it has no size ceiling. An entry that is unsafe
+    refuses the zip even if it would not be kept; the limits are on what is.
     """
     try:
         with zipfile.ZipFile(archive) as zf:
-            members = zf.infolist()
-            if len(members) > MAX_MEMBERS:
-                raise ModError(f"Archive has more than {MAX_MEMBERS} entries.")
-
-            total = 0
+            members = [one for one in zf.infolist() if not one.is_dir()]
             for member in members:
                 name = member.filename
-                if member.is_dir():
-                    continue
                 mode = (member.external_attr >> 16) & 0o170000
                 if mode == 0o120000:
                     raise ModError(f"Archive contains a symlink ({name!r}).")
@@ -194,16 +224,24 @@ def extract_zip(archive: Path, target: Path) -> None:
                         p.startswith("/") for p in parts):
                     raise ModError(f"Archive contains an unsafe path ({name!r}).")
 
-                total += member.file_size
-                if total > MAX_TOTAL_BYTES:
-                    raise ModError("Archive expands to more than "
-                                   f"{MAX_TOTAL_BYTES // (1024 ** 3)} GB.")
+            if choose is None:
+                kept = {one.filename: Path(one.filename.replace("\\", "/"))
+                        for one in members}
+                folders: set[Path] = set()
+            else:
+                kept, folders = choose([one.filename for one in members])
+                members = [one for one in members if one.filename in kept]
+            if len(members) + len(folders) > MAX_MEMBERS:
+                raise ModError(f"Archive has more than {MAX_MEMBERS} entries.")
+            if sum(one.file_size for one in members) > MAX_TOTAL_BYTES:
+                raise ModError("Archive expands to more than "
+                               f"{MAX_TOTAL_BYTES // (1024 ** 3)} GB.")
 
+            for folder in folders:
+                (target / folder).mkdir(parents=True, exist_ok=True)
             written = 0
             for member in members:
-                if member.is_dir():
-                    continue
-                out = target / Path(member.filename.replace("\\", "/"))
+                out = target / kept[member.filename]
                 # Re-check after resolving: belt and braces against odd encodings.
                 if not str(out.resolve()).startswith(str(target.resolve()) + os.sep):
                     raise ModError(
@@ -221,6 +259,9 @@ def extract_zip(archive: Path, target: Path) -> None:
                         dst.write(chunk)
     except zipfile.BadZipFile as exc:
         raise ModError(f"Not a readable zip archive: {exc}") from exc
+    except RuntimeError as exc:  # encrypted, or compressed in a way Python cannot read
+        raise ModError(f"Cannot unpack this zip ({exc}). Zip it again without a "
+                       "password, using the normal (Deflate) compression.") from exc
 
 
 def delete(mods_dir: Path, name: str) -> None:

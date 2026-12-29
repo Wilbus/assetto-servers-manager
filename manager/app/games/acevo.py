@@ -9,61 +9,52 @@ against launcher-produced output (tests/test_acevo_args.py).
 
 from __future__ import annotations
 
-import http.client
 import json
-import urllib.request
-from dataclasses import dataclass
+import shutil
+from collections.abc import Iterable
 from functools import lru_cache
 from pathlib import Path
 
 import acevo_args
 
-from ..mods import iter_packages
+from ..config import Settings
+from ..mods import ModError, iter_packages
 from ..util.dotpath import get_path, set_path
+from ..util.fs import link_or_copy
+from ..util.status import connected_clients
 from . import kspkg
 from .acevo_log import CAR_LOG_LEVELS
+from .base import ContainerSpec, Field, PortSpec, server_ports
 
 HERE = Path(__file__).resolve().parent
 SEED = HERE / "default_server_launcher.json"
 
+KEY = "acevo"
 DISPLAY_NAME = "Assetto Corsa EVO"
 APP_ID = 4564210                    # the dedicated server's Steam app
 INSTALL_DIR = "Assetto Corsa EVO Dedicated Server"   # under steamapps/common
 EXECUTABLE = "AssettoCorsaEVOServer.exe"
 CONFIG_FILENAME = "server_launcher.json"
+CONFIG_SECTIONS = ("Server", "Event", "Sessions")
+INSTANCE_DIRS = ("results", "logs", "mods")
+IMAGE_SETTING = "SERVER_IMAGE"
+EDIT_TEMPLATE = "edit_acevo.html"
+HAS_ROSTER = True
+NEEDS_INSTALL = True
+INSTALL_HINT = ""
+LOG_HINT = ("With the default settings, three drivers logged about 0.4 MB an hour. "
+            "Keeping the full messages log needs far more (about 22 MB an hour for "
+            "three drivers), and so does Trace.")
+
+# Where an instance's materialised mods appear inside its container. The
+# entrypoint links this into the wine prefix; both sides must agree on it.
+MODS_BIND = "/mods"
+
+# The base image puts the game's user in the sudo group, with its own name as the
+# password. This is its switch for leaving the user out.
+NO_SUDO = "USER_SUDO=no"
 
 FREEROAM = "GameModeType_FREEROAM"
-
-
-@dataclass(frozen=True)
-class PortSpec:
-    """One port a server binds. It advertises its own port, so there is no
-    remapping to be had."""
-
-    port: int
-    protocol: str  # "tcp" | "udp"
-
-    @property
-    def key(self) -> str:
-        return f"{self.port}/{self.protocol}"
-
-
-@dataclass(frozen=True)
-class Field:
-    """One editable config field, used to render and validate the edit form."""
-
-    path: str            # dotted path into the config document
-    label: str
-    kind: str            # text | password | int | bool | select | seconds
-    section: str
-    options: list[tuple[str, str]] | None = None
-    help: str = ""
-    minimum: int | None = None
-    maximum: int | None = None
-    hx: dict[str, str] | None = None  # extra attributes for reactive fields
-    default: str | None = None        # shown when the config has no value yet
-    recommended: tuple[str, ...] = () # any other value of a select shows `warning`
-    warning: str = ""
 
 
 # Enum values lifted from the literals in AssettoCorsaEVOServer.exe, not invented.
@@ -236,14 +227,6 @@ CAR_ALIASES = {
     "property_3": "P3",
     "is_mod": "IsMod",
 }
-
-
-# The server's embedded HTTP server answers GET / with a tiny status document,
-# {"clients": N, "version": V, "protocol": P}, served as text/html. Nothing else
-# on that port answers (every other path is a 404), and `clients` is the connected
-# player count. Never routed through a proxy: the target is always local.
-_STATUS_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-_STATUS_MAX_BYTES = 4096
 
 
 @lru_cache(maxsize=32)
@@ -597,20 +580,7 @@ def _apply_cars(cfg: dict, form: dict[str, list[str]]) -> None:
 
 def ports(cfg: dict) -> list[PortSpec]:
     """Ports this config makes the server bind, for conflict checks."""
-    server = cfg.get("Server", {})
-    specs = []
-    for key, protocol in (("TcpPort", "tcp"), ("UdpPort", "udp"), ("HttpPort", "tcp")):
-        try:
-            specs.append(PortSpec(int(server.get(key) or 0), protocol))
-        except (TypeError, ValueError, OverflowError):
-            continue  # validate() says so
-    # TCP and UDP commonly share a number; dedupe on port+protocol.
-    seen, unique = set(), []
-    for spec in specs:
-        if spec.port and spec.key not in seen:
-            seen.add(spec.key)
-            unique.append(spec)
-    return unique
+    return server_ports(cfg.get("Server", {}))
 
 
 def validate(cfg: dict, game_dir: Path | None,
@@ -771,23 +741,13 @@ def max_players(cfg: dict) -> int | None:
 
 
 def query_players(host: str, cfg: dict, timeout: float = 1.0) -> int | None:
-    """Players connected to a *running* server, or None if it did not answer."""
-    try:
-        port = int(cfg.get("Server", {}).get("HttpPort") or 0)
-    except (TypeError, ValueError):
-        return None
-    if not port:
-        return None
-    try:
-        with _STATUS_OPENER.open(f"http://{host}:{port}/",
-                                 timeout=timeout) as response:
-            doc = json.loads(response.read(_STATUS_MAX_BYTES))
-    except (OSError, ValueError, http.client.HTTPException):
-        return None  # starting up, crashed, or not this game on that port
-    clients = doc.get("clients") if isinstance(doc, dict) else None
-    if isinstance(clients, bool) or not isinstance(clients, int) or clients < 0:
-        return None
-    return clients
+    """Players connected to a *running* server, or None if it did not answer.
+
+    Its embedded HTTP server answers GET / with a tiny status document,
+    {"clients": N, "version": V, "protocol": P}, served as text/html. Nothing else
+    on that port answers: every other path is a 404.
+    """
+    return connected_clients(host, cfg.get("Server", {}).get("HttpPort"), "/", timeout)
 
 
 def has_laps(cfg: dict) -> bool:
@@ -805,6 +765,93 @@ def cars_advice(cfg: dict) -> str:
                 "Restart to apply them.")
     return ("Cars are only reported when the messages log level is Debug (or "
             "Trace). Change it in this server's settings, then Restart.")
+
+
+# -- container -----------------------------------------------------------
+
+
+def mods_dir(settings: Settings) -> Path:
+    return settings.mods_dir
+
+
+def place_files(directory: Path, cfg: dict, game_dir: Path, mods_dir: Path) -> None:
+    """Materialise just the mods this instance's grid needs.
+
+    The store holds every installed package; a server should load only what it
+    allows, so this rebuilds a flat directory of hardlinks to the packages that
+    declare at least one selected car. Hardlinks because a `.kspkg` runs to
+    hundreds of megabytes and both trees live under `data/`, and because a
+    symlink's target path would have to exist inside the container too.
+
+    Rebuilt from scratch rather than patched: deselecting a car has to actually
+    remove the content, and a half-updated directory is worse than a slow one.
+    """
+    selected = selected_cars(cfg)
+
+    target = directory / "mods"
+    staging = target.with_name(target.name + ".tmp")
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True)
+
+    placed: dict[str, str] = {}  # filename -> package that put it there
+    for package in iter_packages(mods_dir):
+        if not any(car["name"] in selected for car in mod_cars(package.path)):
+            continue
+        for source in package.files:
+            if source.name in placed:
+                shutil.rmtree(staging, ignore_errors=True)
+                raise ModError(
+                    f"Mod packages {placed[source.name]!r} and "
+                    f"{package.name!r} both contain {source.name!r}. The "
+                    "server reads one flat folder, so they cannot be used "
+                    "together — rename one or deselect its cars.")
+            placed[source.name] = package.name
+            link_or_copy(source, staging / source.name)
+
+    shutil.rmtree(target, ignore_errors=True)
+    staging.replace(target)
+
+
+def server_paths(directory: Path) -> Iterable[Path]:
+    # The game runs as an unprivileged user inside its container (wineuser, uid
+    # 1010 in the docker-wine base image), and silently fails to write anything
+    # under /config that it does not own.
+    return [directory, directory / "results", directory / "logs",
+            directory / "mods", *(directory / "mods").glob("*"),
+            directory / CONFIG_FILENAME]
+
+
+def image(settings: Settings) -> str:
+    return settings.server_image
+
+
+def container(settings: Settings, instance_id: str, host_library: str) -> ContainerSpec:
+    return ContainerSpec(
+        # The image already defaults the executable and the config path.
+        # Not no-new-privileges: under snap Docker with AppArmor, a container
+        # with it cannot execute anything.
+        environment=[f"GAME_DIR={game_dir_in(host_library)}", NO_SUDO],
+        volumes={
+            host_library: {"bind": host_library, "mode": "ro"},
+            settings.host_instance_dir(instance_id): {"bind": "/config", "mode": "rw"},
+            # Only the mods this instance's grid uses, not the whole store.
+            # Mounted at a neutral path and symlinked into the wine prefix by the
+            # entrypoint: binding straight into the prefix would have Docker
+            # create /home/wineuser/.wine as root, which breaks wineboot and
+            # defeats the entrypoint's first-start check.
+            settings.host_instance_mods_dir(instance_id): {
+                "bind": MODS_BIND, "mode": "ro"},
+        })
+
+
+def stale(attrs: dict) -> str | None:
+    # A container made before the mods mount existed can never see /mods however
+    # often it is restarted.
+    if MODS_BIND not in {mount.get("Destination") for mount in attrs.get("Mounts", [])}:
+        return "it has no mods folder mounted"
+    if NO_SUDO not in ((attrs.get("Config") or {}).get("Env") or []):
+        return "it lets the game use sudo"
+    return None
 
 
 # -- edit form -----------------------------------------------------------
@@ -846,7 +893,7 @@ def edit_context(cfg: dict, content: dict) -> dict:
     }
 
 
-def preview(cfg: dict, game_dir: Path | None) -> str:
+def preview(cfg: dict, game_dir: Path | None, mods_dir: Path | None = None) -> str:
     """The launch documents this config produces, as text for a human."""
     try:
         docs = acevo_args.build_documents(cfg, game_dir)

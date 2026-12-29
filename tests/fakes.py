@@ -18,7 +18,6 @@ from urllib.parse import parse_qs, urlsplit
 from docker.errors import ImageNotFound, NotFound
 
 from app.docker_ctl import MISSING, DockerController, DockerError, Status
-from app.games import acevo
 from app.instances import Instance
 from app.services.avatars import PLAYER_SUMMARIES
 
@@ -124,7 +123,7 @@ class FakeDocker(DockerController):
         self._check("host_port_conflicts")
         mine = self.container_name(instance)
         return [f"Port {spec.key} is already published by container {owner!r}"
-                for spec in acevo.ports(cfg)
+                for spec in instance.adapter.ports(cfg)
                 if (owner := self.taken_ports.get(spec.key)) and owner != mine]
 
     # -- lifecycle ------------------------------------------------------------
@@ -229,16 +228,17 @@ class StubDockerClient:
 
 
 class StubGameServer:
-    """What an AC EVO server answers on its HTTP port: GET / -> status JSON."""
+    """What a server answers on its HTTP port: AC EVO's GET / -> status JSON, or
+    AssettoServer's with path="/INFO"."""
 
-    def __init__(self, clients: int = 0) -> None:
+    def __init__(self, clients: int = 0, path: str = "/") -> None:
         self.clients = clients
         self.body: bytes | None = None   # override the whole response body
         stub = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):  # noqa: N802 - http.server's naming
-                if self.path != "/":
+                if self.path != path:
                     self.send_response(404)
                     self.end_headers()
                     return

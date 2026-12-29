@@ -26,6 +26,36 @@ def test_empty_state_leads_to_create(signed_in) -> None:
     expect(page.get_by_role("heading", name="COTA practice")).to_be_visible()
 
 
+def test_a_server_is_exported_and_imported(signed_in, new_instance, services,
+                                           tmp_path) -> None:
+    server = new_instance("Practice", port=9750)
+    page = signed_in.goto(f"/instances/{server.id}/edit")
+    page.fill("#display_name", "Not saved")
+    with page.expect_download() as download:    # and no question about unsaved changes
+        page.get_by_test_id("export").click()
+    assert download.value.suggested_filename == "practice-settings.json"
+    file = tmp_path / "practice-settings.json"
+    download.value.save_as(file)
+    expect(page.get_by_test_id("dirty")).to_be_visible()
+
+    page.on("dialog", lambda dialog: dialog.accept())
+    page.goto(signed_in.url("/instances/new"))
+    form = page.get_by_test_id("import-form")
+    form.get_by_label("Settings file").set_input_files(
+        {"name": "x.json", "mimeType": "application/json", "buffer": b"{}"})
+    form.get_by_role("button", name="Import").click()
+    expect(form.get_by_role("alert")).to_contain_text("This is not a settings file")
+
+    form.get_by_label("Settings file").set_input_files(file)
+    form.get_by_role("button", name="Import").click()
+    signed_in.toast("Imported Practice.")
+    expect(page).to_have_url(signed_in.url("/instances/practice-2/edit"))
+    # The one it came from has its ports.
+    expect(page.get_by_test_id("errors")).to_contain_text("already used by 'Practice'")
+    assert services.store.load_config(services.store.get("practice-2")) == \
+        services.store.load_config(server)
+
+
 def test_start_stop_restart_without_reloading(signed_in, new_instance, docker) -> None:
     instance = new_instance("Practice")
     page = signed_in.goto("/")
@@ -207,7 +237,9 @@ def seed_history(services, instance) -> None:
     climb = now - 2 * 3600
     for minute, players in enumerate([1, 1, 2, 3, 4, 5, 5, 3]):
         services.history.record(climb + minute * 300, {instance.id: players})
-    services.history.record(now - 60, {instance.id: 2})
+    # A second ago: the graph ends just before now, and a minute ago is often in the
+    # step before the newest one.
+    services.history.record(now - 1, {instance.id: 2})
 
 
 def test_history_tab_graphs_the_player_count(signed_in, services, new_instance,

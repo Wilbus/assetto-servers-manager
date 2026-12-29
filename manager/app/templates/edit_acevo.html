@@ -1,0 +1,78 @@
+{# What the edit form shows for an AC EVO server, between the cards every game has
+   (see edit.html) and the Save button. #}
+{% from "components/ui.html" import icon, field as render_field, card %}
+{% include "edit_mode_fragment.html" %}
+
+{% call card("Cars", "cars", testid="cars", xdata="carTable", head='<span class="muted small" data-testid="car-count" x-text="summary"></span>') %}
+  {% if not cars %}
+    <p class="muted">No car list available — the game is not installed in this
+      instance's library.</p>
+  {% else %}
+    <div class="toolbar">
+      <div class="search">
+        {{ icon('search') }}
+        <input type="search" placeholder="Filter cars…" autocomplete="off"
+               aria-label="Filter cars" data-testid="car-filter"
+               x-model="query" @input.stop="filter()" @change.stop>
+      </div>
+      <button type="button" class="btn btn-sm" @click="setVisible(true)"
+              data-testid="select-all">Select shown</button>
+      <button type="button" class="btn btn-sm" @click="setVisible(false)"
+              data-testid="select-none">Clear shown</button>
+      <label class="inline small"><input type="checkbox" x-model="selectedOnly"
+             @input.stop @change.stop="filter()" data-testid="selected-only"> Selected only</label>
+    </div>
+    <div class="table-wrap tall">
+      <table class="cars">
+        <thead>
+          <tr><th style="width: 2.5rem"></th><th>Car</th><th>PI</th><th>Ballast</th><th>Restrictor</th></tr>
+        </thead>
+        <tbody x-ref="body" @change="count()">
+          {% for car in cars %}
+            {% set state = car_state.get(car.name, {}) %}
+            <tr data-name="{{ (car.display_name ~ ' ' ~ car.name)|lower }}" data-car="{{ car.name }}">
+              <td><input type="checkbox" name="cars" value="{{ car.name }}"
+                         aria-label="Select {{ car.display_name }}"
+                         {% if state.get("is_selected") %}checked{% endif %}>
+                {# Tells apply_form to flag a newly added entry as modded. #}
+                {% if car.is_mod %}<input type="hidden" name="mod.{{ car.name }}" value="1">{% endif %}</td>
+              <td><span class="car-name">{{ car.display_name }}</span>
+                {% if car.is_mod %}<span class="tag">mod</span>{% endif %}
+                <span class="car-id">{{ car.name }}</span></td>
+              <td class="mono">{{ '%.1f'|format(car.performance_indicator) }}</td>
+              <td><input type="number" step="1" name="ballast.{{ car.name }}"
+                         value="{{ state.get('ballast', 0)|int }}"></td>
+              <td><input type="number" step="0.01" name="restrictor.{{ car.name }}"
+                         value="{{ state.get('restrictor', 0) }}"></td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% endif %}
+{% endcall %}
+
+{% call card("Debug", "debug", section="Debug") %}
+  <div class="form-grid">
+    {% for field in fields if field.section == "Debug" %}
+      {{ render_field(field, get(cfg, field.path)) }}
+    {% endfor %}
+  </div>
+{% endcall %}
+
+{% set log_fields = fields | selectattr("section", "equalto", "Logging") | list %}
+{% if log_fields %}
+  {% call card("Log levels", "logging", section="Logging", testid="log-levels") %}
+    <p class="hint section-hint">Each channel of the server's log has its own level;
+      "Server default" leaves it as the server ships it. Trace can write gigabytes
+      and may cause lag: raise the log size limit first. Takes effect on the next
+      Restart.</p>
+    {% set shown = shown_values|default({}) %}
+    <div class="form-grid">
+      {% for field in log_fields %}
+        {{ render_field(field, shown[field.path] if field.path in shown
+                               else get(cfg, field.path)) }}
+      {% endfor %}
+    </div>
+  {% endcall %}
+{% endif %}

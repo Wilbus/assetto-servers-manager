@@ -3,29 +3,34 @@
 from __future__ import annotations
 
 import html
+import io
 import json
 import os
 import socket
 import time
+import zipfile
 from pathlib import Path
 
 from app.config import Settings
-from app.games import acevo
+from app.games import ac, acevo
+from app.util.dotpath import get_path
 
 TESTS = Path(__file__).resolve().parent
 FIXTURES = TESTS / "fixtures"
 FIXTURE_GAME = FIXTURES / "game"
+FIXTURE_AC_GAME = FIXTURES / "ac_game"
 PASSWORD = "hunter2"
 
 
 def make_settings(root: Path, **overrides) -> Settings:
-    """Settings for a throwaway data dir, with the fixture game "installed" in a
-    library under it (a symlink, so nothing is copied)."""
+    """Settings for a throwaway data dir, with both fixture games "installed" in a
+    library under it (symlinks, so nothing is copied)."""
     library = root / "library"
-    game_dir = acevo.game_dir_in(library)
-    game_dir.parent.mkdir(parents=True, exist_ok=True)
-    if not game_dir.exists():
-        game_dir.symlink_to(FIXTURE_GAME, target_is_directory=True)
+    for game, fixture in ((acevo, FIXTURE_GAME), (ac, FIXTURE_AC_GAME)):
+        game_dir = game.game_dir_in(library)
+        game_dir.parent.mkdir(parents=True, exist_ok=True)
+        if not game_dir.exists():
+            game_dir.symlink_to(fixture, target_is_directory=True)
     (root / "data" / "instances").mkdir(parents=True, exist_ok=True)
     values = dict(
         data_dir=root / "data", library_dir=library,
@@ -111,6 +116,67 @@ def edit_form(track_event: dict, **overrides) -> dict:
     }
     form.update(overrides)
     return form
+
+
+# A modded car and a modded track with two layouts, zipped the way mods come: inside
+# a folder of their own, with far more in them than a server reads.
+AC_CAR = {
+    "My Mod v2/content/cars/my_car/data.acd": b"my car's physics",
+    "My Mod v2/content/cars/my_car/my_car.kn5": b"a big model",
+    "My Mod v2/content/cars/my_car/ui/ui_car.json":
+        b'{"name": "My Car GT", "version": "1.2"}',
+    "My Mod v2/content/cars/my_car/skins/01_red/livery.dds": b"paint",
+    "My Mod v2/content/cars/my_car/skins/02_blue/livery.dds": b"paint",
+}
+AC_TRACK = {
+    "my_track/models_gp.ini": b"[MODEL_0]\nFILE=gp.kn5\n",
+    "my_track/models_club.ini": b"[MODEL_0]\nFILE=club.kn5\n",
+    "my_track/gp.kn5": b"a big model",
+    "my_track/gp/data/surfaces.ini": b"[SURFACE_0]\nKEY=GP\n",
+    "my_track/gp/ai/fast_lane.ai": b"a line round the gp layout",
+    "my_track/club/data/surfaces.ini": b"[SURFACE_0]\nKEY=CLUB\n",
+    "my_track/ui/gp/ui_track.json":
+        b'{"name": "My Track - GP", "pitboxes": "24", "version": "3.0"}',
+    "my_track/ui/club/ui_track.json": b'{"name": "My Track - Club", "pitboxes": "6"}',
+}
+
+
+def zipped(files: dict[str, bytes]) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name, data in files.items():
+            archive.writestr(name, data)
+    return buffer.getvalue()
+
+
+def add_ac_mod(services, name: str = "pack",
+               files: dict[str, bytes] | None = None) -> None:
+    """Upload a mod the way the Mods page does; by default the car and the track."""
+    staged = services.settings.data_dir / "upload.tmp"
+    staged.write_bytes(zipped(AC_CAR | AC_TRACK if files is None else files))
+    try:
+        services.ac_mods.upload(f"{name}.zip", staged)
+    finally:
+        staged.unlink()
+
+
+def ac_form(**overrides) -> dict:
+    """A complete, valid Assetto Corsa edit form, as the browser would post it."""
+    form = {
+        "ac_present": "1", "display_name": "AC Server",
+        "track": "magione|",
+        "slots.abarth500": "4", "ballast.abarth500": "0", "restrictor.abarth500": "0",
+        "ai.abarth500": "none",
+    }
+    for field in ac.FIELDS:
+        value = get_path(ac.DEFAULTS, field.path)
+        if field.kind != "bool":
+            form[field.path] = str(value)
+        elif value:
+            form[field.path] = "on"
+    form |= {"Server.Name": "A server", "Server.AdminPassword": "longenough1"}
+    form.update(overrides)
+    return {name: value for name, value in form.items() if value is not None}
 
 
 def wait_for(check, timeout: float = 2.0):

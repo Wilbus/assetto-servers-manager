@@ -23,24 +23,15 @@ from docker.types import LogConfig
 from requests.exceptions import RequestException
 
 from .config import Settings
-from .games import acevo
 from .instances import Instance, InstanceError, InstanceStore
 from .util.text import visible_line
 
 LABEL_MANAGED = "acevo.managed"
 LABEL_INSTANCE = "acevo.instance"
 
-# Where an instance's materialised mods appear inside its container. The
-# entrypoint links this into the wine prefix; both sides must agree on it.
-MODS_BIND = "/mods"
-
 # A server's log cap is split across this many files: Docker deletes the oldest
 # whole file when the newest fills, so more files means less lost at a time.
 LOG_FILES = 5
-
-# The base image puts the game's user in the sudo group, with its own name as the
-# password. This is its switch for leaving the user out.
-NO_SUDO = "USER_SUDO=no"
 
 # The bridge driver's switch for traffic between containers on one network. Off,
 # a server can reach neither its neighbours nor anything else on the daemon's
@@ -48,7 +39,7 @@ NO_SUDO = "USER_SUDO=no"
 ICC_OPTION = "com.docker.network.bridge.enable_icc"
 # Where the server's output lands inside its container: the named pipe the
 # entrypoint reads through, so that the manager can write into a server's log too
-# (see announce). The entrypoint and this must agree on the path.
+# (see announce). Every game's entrypoint and this must agree on the path.
 SERVER_PIPE = "/tmp/acevo-server-output"
 
 # How long announce() waits for the entrypoint's reader to take the line. Opening
@@ -76,10 +67,10 @@ def log_config(instance: Instance) -> dict[str, str]:
     return {"max-size": f"{per_file}m", "max-file": str(LOG_FILES)}
 
 
-def published_ports(cfg: dict) -> dict[str, int]:
+def published_ports(instance: Instance, cfg: dict) -> dict[str, int]:
     """The config's ports, each published under the same number on the host:
-    the server tells the AC EVO backend the numbers it listens on."""
-    return {spec.key: spec.port for spec in acevo.ports(cfg)}
+    the server tells its game's backend the numbers it listens on."""
+    return {spec.key: spec.port for spec in instance.adapter.ports(cfg)}
 
 
 # What a call to the daemon can raise: its refusal, or the HTTP client giving up.
@@ -264,10 +255,11 @@ class DockerController:
             except DAEMON_ERRORS as exc:
                 raise DockerError(_explain(exc)) from exc
 
-        host_game_dir = self.store.host_game_dir(instance)
-        image = self.settings.server_image
-
-        ports = published_ports(self.store.load_config(instance))
+        game = instance.adapter
+        image = game.image(self.settings)
+        spec = game.container(self.settings, instance.id,
+                              self.store.host_library(instance))
+        ports = published_ports(instance, self.store.load_config(instance))
         self.ensure_network()
 
         try:
@@ -275,27 +267,13 @@ class DockerController:
                 image=image,
                 name=self.container_name(instance),
                 detach=True,
-                # The image already defaults the executable and the config path.
-                # Not no-new-privileges: under snap Docker with AppArmor, a
-                # container with it cannot execute anything.
-                environment=["GAME_DIR=" + host_game_dir, NO_SUDO],
+                environment=spec.environment,
+                **({"user": spec.user} if spec.user else {}),
                 # Its own network stack, so it cannot reach the host's
                 # localhost, on a bridge shared with no other kind of container.
                 network=self.network_name,
                 ports=ports,
-                volumes={
-                    self.store.host_library(instance): {
-                        "bind": self.store.host_library(instance), "mode": "ro"},
-                    self.settings.host_instance_dir(instance.id): {
-                        "bind": "/config", "mode": "rw"},
-                    # Only the mods this instance's grid uses, not the whole store.
-                    # Mounted at a neutral path and symlinked into the wine prefix
-                    # by the entrypoint: binding straight into the prefix would have
-                    # Docker create /home/wineuser/.wine as root, which breaks
-                    # wineboot and defeats the entrypoint's first-start check.
-                    self.settings.host_instance_mods_dir(instance.id): {
-                        "bind": MODS_BIND, "mode": "ro"},
-                },
+                volumes=spec.volumes,
                 labels={
                     LABEL_MANAGED: "1",
                     LABEL_INSTANCE: instance.id,
@@ -312,7 +290,7 @@ class DockerController:
         except ImageNotFound:
             raise DockerError(
                 f"Image {image!r} not found. Build the server images with "
-                "./build.sh, or point SERVER_IMAGE at one that exists.") from None
+                f"./build.sh, or point {game.IMAGE_SETTING} at one that exists.") from None
         except DAEMON_ERRORS as exc:
             raise DockerError(_explain(exc)) from exc
 
@@ -337,7 +315,7 @@ class DockerController:
             raise DockerError(_explain(exc)) from exc
 
     def restart(self, instance: Instance) -> None:
-        """Apply a config edit. The entrypoint regenerates launch arguments on every
+        """Apply a config edit. The server reads its configuration afresh on every
         start, and mods are read from a bind mount, so a plain restart is enough --
         unless something baked in at create time changed (see _stale)."""
         container = self.find(instance)
@@ -427,15 +405,8 @@ class DockerController:
         Everything checked here is fixed when a container is created."""
         host_config = container.attrs.get("HostConfig", {})
 
-        # A container made before the mods mount existed can never see /mods
-        # however often it is restarted.
-        binds = {mount.get("Destination")
-                 for mount in container.attrs.get("Mounts", [])}
-        if MODS_BIND not in binds:
-            return "it has no mods folder mounted"
-
-        if NO_SUDO not in ((container.attrs.get("Config") or {}).get("Env") or []):
-            return "it lets the game use sudo"
+        if (reason := instance.adapter.stale(container.attrs)) is not None:
+            return reason
 
         # Only the options log_config() sets: the daemon adds its own log-opts
         # defaults (daemon.json) to a container's config when creating it.
@@ -448,7 +419,7 @@ class DockerController:
 
         # A rebuilt server image brings a new entrypoint and launch-argument
         # builder (new log channels, say), which a restart would not pick up.
-        image = self._image_id()
+        image = self._image_id(instance)
         if image is not None and container.attrs.get("Image") not in (None, image):
             return "the server image was rebuilt"
 
@@ -458,7 +429,7 @@ class DockerController:
             return "it is not on the isolated server network"
 
         try:
-            wanted = published_ports(self.store.load_config(instance))
+            wanted = published_ports(instance, self.store.load_config(instance))
         except InstanceError:
             return None  # starting it reports the unreadable config
         published = {
@@ -470,11 +441,12 @@ class DockerController:
             return "its ports changed"
         return None
 
-    def _image_id(self) -> str | None:
+    def _image_id(self, instance: Instance) -> str | None:
         """The id of the image a new container would get, or None when it cannot
         be told (then the image is not a reason to recreate)."""
         try:
-            return self.client.images.get(self.settings.server_image).id
+            return self.client.images.get(
+                instance.adapter.image(self.settings)).id
         except (*DAEMON_ERRORS, DockerError):
             return None
 
@@ -485,7 +457,7 @@ class DockerController:
         config is saved instead. It sees any running container that publishes
         ports, not only managed ones, which catches the likes of Jenkins on 8080.
         """
-        wanted = {spec.key: spec for spec in acevo.ports(cfg)}
+        wanted = {spec.key: spec for spec in instance.adapter.ports(cfg)}
         mine = self.container_name(instance)
         problems: list[str] = []
 

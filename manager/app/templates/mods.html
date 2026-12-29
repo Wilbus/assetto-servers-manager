@@ -2,12 +2,7 @@
 {% from "components/ui.html" import icon, spinner %}
 {% block title %}Mods{% endblock %}
 {% block content %}
-<div class="page-head">
-  <div>
-    <h1>Mods</h1>
-    <p class="subtitle">Store <code>{{ store_dir }}</code></p>
-  </div>
-</div>
+{% include "_mods_head.html" %}
 
 <section class="card">
   <h2>Upload a mod</h2>

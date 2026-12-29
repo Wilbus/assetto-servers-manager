@@ -9,6 +9,7 @@ from ..config import Settings
 from ..docker_ctl import DockerController
 from ..instances import InstanceStore
 from ..steam import SteamCmd
+from .ac_mods import AcModService
 from .avatars import SteamAvatars
 from .history import HistoryRecorder, PlayerHistory
 from .instances import InstanceService
@@ -33,3 +34,4 @@ class Services:
     scheduler: RestartScheduler
     instances: InstanceService
     mods: ModService
+    ac_mods: AcModService

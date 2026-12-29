@@ -14,8 +14,9 @@ import socket
 from dataclasses import dataclass, field
 from pathlib import Path
 
-# What build.sh tags the per-server image as.
+# What build.sh tags the per-server images as.
 DEFAULT_SERVER_IMAGE = "acevo-server:latest"
+DEFAULT_AC_SERVER_IMAGE = "ac-server:latest"
 
 
 def _env(name: str, default: str | None = None) -> str:
@@ -60,7 +61,7 @@ class Settings:
     steam_user: str
     steam_pass: str
 
-    server_image: str          # what each server container runs
+    server_image: str          # what each AC EVO server container runs
     container_prefix: str
     # uid the game runs as inside its container; instance dirs are chowned to it so
     # the server can write results. 1010 is docker-wine's wineuser.
@@ -85,19 +86,27 @@ class Settings:
     # parser reads their timestamps as UTC.
     tz: str = "UTC"
 
+    ac_server_image: str = DEFAULT_AC_SERVER_IMAGE  # the same, for Assetto Corsa
+
     @property
     def instances_dir(self) -> Path:
         return self.data_dir / "instances"
 
     @property
     def mods_dir(self) -> Path:
-        """Central mod store: one directory per mod package.
+        """AC EVO's mod store: one directory per mod package.
 
         This is the *menu*, not what any server loads. Each instance gets its own
         flat subset materialised under its instance directory -- see
-        InstanceStore.sync_mods.
+        InstanceStore.sync_files.
         """
         return self.data_dir / "mods"
+
+    @property
+    def ac_mods_dir(self) -> Path:
+        """The same for Assetto Corsa. Apart, because every .json in the other is
+        read as an AC EVO car."""
+        return self.data_dir / "mods-ac"
 
     def host_instance_dir(self, instance_id: str) -> str:
         """Bind source for an instance's config directory, as the host sees it."""
@@ -150,4 +159,5 @@ def load_settings() -> Settings:
         steam_api_key=os.environ.get("STEAM_API_KEY", "").strip(),
         blocked_client=default_gateway() if _flag("BLOCK_SERVER_CLIENTS") else "",
         tz=os.environ.get("TZ", "").strip() or "UTC",
+        ac_server_image=os.environ.get("AC_SERVER_IMAGE") or DEFAULT_AC_SERVER_IMAGE,
     )

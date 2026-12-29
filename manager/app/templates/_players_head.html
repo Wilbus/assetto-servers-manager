@@ -6,7 +6,9 @@
    tab swaps the whole panel it is in for the other tab's: only the tab on screen
    exists, so only it polls. A click aborts the panel's own poll if one is in
    flight (hx-sync): that poll would otherwise land first, and leave the click's
-   answer with nothing on the page to replace. #}
+   answer with nothing on the page to replace.
+
+   A game whose log does not say who is on has only the history, so no tabs. #}
 {% from "components/ui.html" import icon %}
 <header class="players-head">
   <div>
@@ -21,6 +23,7 @@
             data-testid="players-close">{{ icon('x') }}</button>
   </form>
 </header>
+{% if instance.adapter.HAS_ROSTER %}
 <nav class="tabs" aria-label="Players views">
   {% for key, label in [("players", "Players"), ("history", "History")] %}
     {% set url = "/instances/" ~ instance.id ~ "/" ~ key %}
@@ -30,3 +33,4 @@
        {% if key == tab %}aria-current="true"{% endif %}>{{ label }}</a>
   {% endfor %}
 </nav>
+{% endif %}

@@ -1,0 +1,14 @@
+{# What both tabs of the Mods page start with. Each game has its own store, since a
+   mod is only ever for one of them. Needs `games`, `tab` and `store_dir`. #}
+<div class="page-head">
+  <div>
+    <h1>Mods</h1>
+    <p class="subtitle">Store <code>{{ store_dir }}</code></p>
+  </div>
+</div>
+<nav class="tabs" aria-label="Game">
+  {% for key, game in games.items() %}
+    <a href="/mods?game={{ key }}" data-testid="mods-tab-{{ key }}"
+       {% if key == tab %}aria-current="page"{% endif %}>{{ game.DISPLAY_NAME }}</a>
+  {% endfor %}
+</nav>
