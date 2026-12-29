@@ -356,7 +356,7 @@ class InstanceStore:
         if not path.is_file():
             raise InstanceError(f"{instance.id} has no {path.name}")
         cfg = _read_object(path)
-        for section in ("Server", "Event", "Sessions"):
+        for section in instance.adapter.CONFIG_SECTIONS:
             if not isinstance(cfg.get(section, {}), dict):
                 raise InstanceError(
                     f"Cannot read {instance.id}/{path.name}: {section} is not an object")

@@ -1,17 +1,23 @@
 #!/usr/bin/env bash
-# Build the two images this project owns.
+# Build the images this project owns.
 #
 # The Wine base comes from the published upstream image by default, so this repo
 # builds on a clean checkout with no external checkout required. To build the base
 # yourself from scottyhardy/docker-wine's repo instead:
 #
 #     WINE_CONTEXT=/path/to/docker-wine ./build.sh
+#
+# The Assetto Corsa server is the published AssettoServer image, pinned. To try
+# another release:
+#
+#     AC_BASE_TAG=0.0.55-pre50 ./build.sh
 set -euo pipefail
 
 cd "$(dirname "$0")"
 
 BASE_IMAGE="${BASE_IMAGE:-scottyhardy/docker-wine}"
 BASE_TAG="${BASE_TAG:-latest}"
+AC_BASE_TAG="${AC_BASE_TAG:-0.0.54}"
 
 # Docker otherwise attaches a record of each build, which gives an unchanged image a
 # new id -- and the manager recreates a server, clearing its log, when that changes.
@@ -33,6 +39,10 @@ docker build \
     --build-arg "BASE_IMAGE=${BASE_IMAGE}" \
     --build-arg "BASE_TAG=${BASE_TAG}" \
     -t acevo-server:latest -f images/acevo-server/Dockerfile .
+
+echo "==> ac-server:latest (AssettoServer ${AC_BASE_TAG})"
+docker build --build-arg "BASE_TAG=${AC_BASE_TAG}" \
+    -t ac-server:latest -f images/ac-server/Dockerfile .
 
 echo "==> acevo-manager:latest"
 docker build -t acevo-manager:latest -f manager/Dockerfile .

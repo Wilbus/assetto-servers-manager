@@ -6,10 +6,10 @@ such a module provides.
 
 from __future__ import annotations
 
-from . import acevo
+from . import ac, acevo
 from .base import Game
 
-GAMES: dict[str, Game] = {module.KEY: module for module in (acevo,)}
+GAMES: dict[str, Game] = {module.KEY: module for module in (acevo, ac)}
 
 # What an instance saved before it named its game is.
 DEFAULT_GAME = acevo.KEY

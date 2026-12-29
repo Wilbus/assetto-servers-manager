@@ -1,9 +1,10 @@
 # Only the manager is a long-running service. Server containers are created by the
-# manager at runtime from the acevo-server image, one per instance, and are
-# therefore deliberately not declared here.
+# manager at runtime from the acevo-server and ac-server images, one per instance,
+# and are therefore deliberately not declared here.
 #
 # Build the images first with ./build.sh, or by hand:
 #     docker build -t acevo-server:latest -f images/acevo-server/Dockerfile .
+#     docker build -t ac-server:latest -f images/ac-server/Dockerfile .
 #     docker build -t acevo-manager:latest -f manager/Dockerfile .
 
 services:
@@ -34,6 +35,7 @@ services:
       STEAM_PASS: ${STEAM_PASS:-}
       STEAM_API_KEY: ${STEAM_API_KEY:-}
       SERVER_IMAGE: ${SERVER_IMAGE:-acevo-server:latest}
+      AC_SERVER_IMAGE: ${AC_SERVER_IMAGE:-ac-server:latest}
       GAME_HOST: ${GAME_HOST:-host.docker.internal}
       BLOCK_SERVER_CLIENTS: ${BLOCK_SERVER_CLIENTS:-}
       DATA_DIR: /data

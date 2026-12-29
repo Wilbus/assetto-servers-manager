@@ -1,0 +1,893 @@
+"""The original Assetto Corsa, hosted with AssettoServer: its config, edit form,
+validation, the files its server reads, ports and player count.
+
+The config document is `assetto_corsa.json`, this manager's own. The server reads
+Kunos' `server_cfg.ini` and `entry_list.ini`, AssettoServer's `extra_cfg.yml` and
+Content Manager's `content.json`; all four are written from it (`config_files`),
+next to copies of just the content it uses (`place_files`). Nothing reads them back.
+
+What the server accepts was checked against AssettoServer 0.0.54, its source and
+the real thing; see "Assetto Corsa" in CLAUDE.md.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+import secrets
+import shutil
+from collections.abc import Iterable
+from copy import deepcopy
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from ..config import Settings
+from ..util.dotpath import get_path, set_path
+from ..util.status import connected_clients
+from . import ac_content
+from .ac_content import Car, Content, Layout, Track
+from .base import ContainerSpec, Field, PortSpec, server_ports
+
+KEY = "ac"
+DISPLAY_NAME = "Assetto Corsa"
+APP_ID = 302550                     # the dedicated server's Steam app
+INSTALL_DIR = "Assetto Corsa Dedicated Server"      # under steamapps/common
+EXECUTABLE = "acServer.exe"         # never run: the app is there for its content
+CONFIG_FILENAME = "assetto_corsa.json"
+CONFIG_SECTIONS = ("Server", "Event", "Sessions", "Realism", "Options", "Cars",
+                   "Downloads", "Extra", "Plugins")
+# `generated` is the manager's and mounted read-only; `server` is the server's own,
+# for what it writes. The folders inside `server` are where the others are mounted.
+INSTANCE_DIRS = ("generated/cfg", "generated/content", "generated/system",
+                 "server/content", "server/system")
+IMAGE_SETTING = "AC_SERVER_IMAGE"
+EDIT_TEMPLATE = "edit_ac.html"
+HAS_ROSTER = False
+NEEDS_INSTALL = False               # modded content runs without it
+INSTALL_HINT = ("The stock cars and tracks. The servers themselves run AssettoServer, "
+                "so without this they can still use mods.")
+LOG_HINT = ("AssettoServer logs joins, laps, chat and collisions. It also keeps its "
+            "own copy, a file a day for 31 days, which this limit does not cover.")
+
+# What the server refuses, or cannot address: a slot's number is one byte, and 255
+# is the server itself.
+ADMIN_PASSWORD_MIN = 8
+MAX_SLOTS = 254
+
+STOCK_WEATHER = [
+    ("3_clear", "Clear"),
+    ("4_mid_clear", "Mid clear"),
+    ("5_light_clouds", "Light clouds"),
+    ("6_mid_clouds", "Mid clouds"),
+    ("7_heavy_clouds", "Heavy clouds"),
+    ("2_light_fog", "Light fog"),
+    ("1_heavy_fog", "Heavy fog"),
+]
+# AssettoServer's WeatherFxType, by number.
+WEATHER_FX = [
+    ("15", "Clear"),
+    ("16", "Few clouds"),
+    ("17", "Scattered clouds"),
+    ("18", "Broken clouds"),
+    ("19", "Overcast"),
+    ("21", "Mist"),
+    ("20", "Fog"),
+    ("3", "Light drizzle"),
+    ("4", "Drizzle"),
+    ("5", "Heavy drizzle"),
+    ("6", "Light rain"),
+    ("7", "Rain"),
+    ("8", "Heavy rain"),
+    ("0", "Light thunderstorm"),
+    ("1", "Thunderstorm"),
+    ("2", "Heavy thunderstorm"),
+    ("9", "Light snow"),
+    ("10", "Snow"),
+    ("11", "Heavy snow"),
+]
+ASSIST = [
+    ("0", "Off for every car"),
+    ("1", "Only cars that have it"),
+    ("2", "Allowed on every car"),
+]
+JUMP_START = [
+    ("0", "Car locked until the start"),
+    ("1", "Sent back to the pits"),
+    ("2", "Drive-through penalty"),
+]
+AI_MODES = [
+    ("none", "Players"),
+    ("auto", "Traffic until a player takes it"),
+    ("fixed", "Traffic only"),
+]
+
+FIELDS: list[Field] = [
+    Field("Server.Name", "Server name", "text", "Server"),
+    Field("Server.Password", "Password", "password", "Server",
+          help="Players need it to join. Empty lets anyone in."),
+    Field("Server.AdminPassword", "Admin password", "password", "Server",
+          help=f"For /admin in the game's chat. At least {ADMIN_PASSWORD_MIN} "
+               "characters: the server will not start with fewer."),
+    Field("Server.TcpPort", "TCP port", "int", "Server", minimum=1024, maximum=65535),
+    Field("Server.UdpPort", "UDP port", "int", "Server", minimum=1024, maximum=65535),
+    Field("Server.HttpPort", "HTTP port", "int", "Server", minimum=1024, maximum=65535,
+          help="Content Manager reads the server's details here, so forward it too."),
+    Field("Server.RegisterToLobby", "List in the public lobby", "bool", "Server",
+          help="Needs all three ports reachable from the internet."),
+    Field("Server.Description", "Description", "area", "Server",
+          help="Shown on the server's page in Content Manager."),
+
+    Field("Event.StartTime", "Time of day", "time", "Event",
+          help="Between 08:00 and 18:00, unless every player has Custom Shaders "
+               "Patch."),
+    Field("Event.TimeMultiplier", "Time multiplier", "number", "Event",
+          minimum=0, maximum=60, help="0 stops the clock, 1 is real time."),
+    Field("Event.WeatherFx", "Use WeatherFX", "bool", "Event",
+          help="Rain and smooth changes. Players need Custom Shaders Patch 0.1.76 or "
+               "newer."),
+    Field("Event.Weather", "Weather", "select", "Event", options=STOCK_WEATHER),
+    Field("Event.WeatherFxType", "Weather (WeatherFX)", "select", "Event",
+          options=WEATHER_FX),
+    Field("Event.Ambient", "Air temperature (°C)", "int", "Event",
+          minimum=0, maximum=60),
+    Field("Event.RoadOffset", "Road, warmer by (°C)", "int", "Event",
+          minimum=-20, maximum=40),
+    Field("Event.WindMin", "Wind from (km/h)", "int", "Event", minimum=0, maximum=100),
+    Field("Event.WindMax", "Wind to (km/h)", "int", "Event", minimum=0, maximum=100),
+    Field("Event.WindDirection", "Wind direction (°)", "int", "Event",
+          minimum=0, maximum=359),
+    Field("Event.Grip", "Track grip (%)", "int", "Event", minimum=0, maximum=100),
+
+    Field("Sessions.Practice.Enabled", "Practice", "bool", "Sessions"),
+    Field("Sessions.Practice.Minutes", "Practice minutes", "int", "Sessions",
+          minimum=0, maximum=1440),
+    Field("Sessions.Qualify.Enabled", "Qualifying", "bool", "Sessions"),
+    Field("Sessions.Qualify.Minutes", "Qualifying minutes", "int", "Sessions",
+          minimum=1, maximum=1440),
+    Field("Sessions.Race.Enabled", "Race", "bool", "Sessions"),
+    Field("Sessions.Race.Laps", "Race laps", "int", "Sessions",
+          minimum=0, maximum=1000),
+    Field("Sessions.Race.Minutes", "Race minutes", "int", "Sessions",
+          minimum=0, maximum=1440),
+    Field("Sessions.Race.Wait", "Wait before the start (s)", "int", "Race",
+          minimum=0, maximum=3600),
+    Field("Sessions.Race.OverTime", "Time to finish after the winner (s)", "int",
+          "Race", minimum=0, maximum=3600),
+    Field("Sessions.Race.ResultScreen", "Results screen (s)", "int", "Race",
+          minimum=0, maximum=3600),
+    Field("Sessions.Race.Open", "Joining allowed during a race", "bool", "Race"),
+
+    Field("Realism.Abs", "ABS", "select", "Realism", options=ASSIST),
+    Field("Realism.TractionControl", "Traction control", "select", "Realism",
+          options=ASSIST),
+    Field("Realism.Fuel", "Fuel use (%)", "int", "Realism", minimum=0, maximum=500),
+    Field("Realism.TyreWear", "Tyre wear (%)", "int", "Realism",
+          minimum=0, maximum=500),
+    Field("Realism.Damage", "Damage (%)", "int", "Realism", minimum=0, maximum=100),
+    Field("Realism.TyresOut", "Tyres allowed off track", "int", "Realism",
+          minimum=-1, maximum=4, help="-1 allows any number."),
+    Field("Realism.JumpStart", "Jump start", "select", "Realism", options=JUMP_START),
+    Field("Realism.Stability", "Stability control allowed", "bool", "Realism"),
+    Field("Realism.AutoClutch", "Automatic clutch allowed", "bool", "Realism"),
+    Field("Realism.TyreBlankets", "Tyre blankets", "bool", "Realism"),
+    Field("Realism.VirtualMirror", "Virtual mirror forced on", "bool", "Realism"),
+
+    Field("Options.SteamAuth", "Check Steam logins", "bool", "Options",
+          help="Refuses players using someone else's Steam ID. They need Content "
+               "Manager and Custom Shaders Patch 0.1.75 or newer."),
+    Field("Options.MissingCarChecksums", "Allow cars without a data.acd", "bool",
+          "Options", help="Such a car cannot be checked, so players can change its "
+                          "physics."),
+    Field("Options.MissingTrackParams", "Allow tracks without a known location", "bool",
+          "Options", help="Most modded tracks have none. The server then uses UTC for "
+                          "the sun's position."),
+    Field("Options.Ai", "AI traffic", "bool", "Traffic",
+          help="For tracks with an AI line, in the cars you pick for it."),
+    Field("Options.AiMaxPlayers", "Most players at once", "int", "Traffic",
+          minimum=0, maximum=MAX_SLOTS,
+          help="Keeps slots free for traffic. 0 is no limit."),
+]
+
+# A car's own columns in the Cars table: (key, label, lowest, highest).
+CAR_NUMBERS = [
+    ("Slots", "slots", 0, MAX_SLOTS),
+    ("Ballast", "ballast", 0, 5000),
+    ("Restrictor", "restrictor", 0, 100),
+]
+
+
+# -- install ---------------------------------------------------------------
+
+
+def game_dir_in(library: Path | str) -> Path:
+    return Path(library) / "steamapps" / "common" / INSTALL_DIR
+
+
+def is_installed(game_dir: Path) -> bool:
+    return (Path(game_dir) / EXECUTABLE).is_file()
+
+
+# -- config ----------------------------------------------------------------
+
+
+def default_config() -> dict:
+    """A fresh config document: stock content, so it starts as it is once the
+    dedicated server is installed."""
+    return {
+        "Server": {"Name": "New Assetto Corsa Server", "Password": "",
+                   "AdminPassword": secrets.token_urlsafe(12), "TcpPort": 9600,
+                   "UdpPort": 9600, "HttpPort": 8081, "RegisterToLobby": False,
+                   "Description": ""},
+        "Event": {"Track": "magione", "Layout": "", "StartTime": "13:00",
+                  "TimeMultiplier": 1, "WeatherFx": False, "Weather": "3_clear",
+                  "WeatherFxType": "15", "Ambient": 22, "RoadOffset": 8,
+                  "WindMin": 0, "WindMax": 5, "WindDirection": 0, "Grip": 98},
+        "Sessions": {
+            "Practice": {"Enabled": True, "Minutes": 60},
+            "Qualify": {"Enabled": False, "Minutes": 15},
+            "Race": {"Enabled": False, "Laps": 10, "Minutes": 0, "Wait": 60,
+                     "OverTime": 180, "ResultScreen": 60, "Open": False}},
+        "Realism": {"Abs": "1", "TractionControl": "1", "Fuel": 100, "TyreWear": 100,
+                    "Damage": 100, "TyresOut": 2, "JumpStart": "0",
+                    "Stability": False, "AutoClutch": True, "TyreBlankets": True,
+                    "VirtualMirror": False},
+        "Options": {"SteamAuth": False, "MissingCarChecksums": False,
+                    "MissingTrackParams": True, "Ai": False, "AiMaxPlayers": 0},
+        "Cars": {"abarth500": {"Slots": 10}},
+        # Links to mods for players, kept per id: {"Tracks": {id: {Url, Version}},
+        # "Cars": ...}.
+        "Downloads": {"Tracks": {}, "Cars": {}},
+        # Written by hand, not by the form: more keys for extra_cfg.yml, and a
+        # configuration per plugin ({"RandomWeatherConfiguration": {...}}).
+        "Extra": {},
+        "Plugins": {},
+    }
+
+
+DEFAULTS = default_config()
+
+
+def value(cfg: dict, path: str):
+    """A setting, or its default in a config that does not have it."""
+    return get_path(cfg, path, get_path(DEFAULTS, path))
+
+
+def apply_form(cfg: dict, form: dict[str, list[str]]) -> dict:
+    """Fold a submitted edit form back into a config document. What the form does
+    not carry stays as it was, except a checkbox: see `ac_present`."""
+    def first(name: str) -> str | None:
+        values = form.get(name)
+        return values[0] if values else None
+
+    if "ac_present" not in form:
+        return cfg      # nothing of this game's form: every checkbox would read off
+
+    for field in FIELDS:
+        raw = first(field.path)
+        if field.kind == "bool":
+            set_path(cfg, field.path, raw is not None)
+        elif raw is None:
+            continue
+        elif field.kind in ("int", "number"):
+            if raw.strip():
+                set_path(cfg, field.path, _number(raw, field))
+        else:
+            set_path(cfg, field.path, raw.replace("\r\n", "\n").strip())
+
+    if (choice := first("track")) is not None:
+        track, _, layout = choice.partition("|")
+        cfg.setdefault("Event", {}).update(Track=track, Layout=layout)
+
+    cars = cfg.setdefault("Cars", {})
+    for name in form:
+        if not name.startswith("slots."):
+            continue
+        car_id = name.removeprefix("slots.")
+        entry = {key: _whole(first(f"{label}.{car_id}"), f"{label.title()} of {car_id}")
+                 for key, label, _low, _high in CAR_NUMBERS}
+        entry["Ai"] = first(f"ai.{car_id}") or "none"
+        # A car with nothing set is just one that is not used.
+        if any(entry[key] for key, *_ in CAR_NUMBERS) or entry["Ai"] != "none":
+            cars[car_id] = entry
+        else:
+            cars.pop(car_id, None)
+
+    downloads = cfg.setdefault("Downloads", {})
+    for kind in ("Tracks", "Cars"):
+        links = downloads[kind] = _object(downloads.get(kind))
+        prefix = f"download.{kind}."
+        for name in form:
+            if name.startswith(prefix):
+                content_id = name.removeprefix(prefix)
+                if url := (first(name) or "").strip():
+                    version = first(f"version.{kind}.{content_id}") or ""
+                    links[content_id] = {"Url": url, "Version": version.strip()}
+                else:
+                    links.pop(content_id, None)
+    return cfg
+
+
+def _number(raw: str, field: Field) -> int | float:
+    try:
+        if field.kind == "int":
+            return int(raw)
+        number = float(raw)
+    except ValueError:
+        raise ValueError(f"{field.label} must be a number, not {raw!r}") from None
+    # A whole number is kept as one, so that 1 is not shown back as 1.0.
+    return int(number) if number.is_integer() else number
+
+
+def _whole(raw: str | None, label: str) -> int:
+    try:
+        return int(raw) if raw and raw.strip() else 0
+    except ValueError:
+        raise ValueError(f"{label} must be a whole number, not {raw!r}") from None
+
+
+# -- what a config says ----------------------------------------------------
+
+
+def slots(cfg: dict) -> dict[str, dict]:
+    """The cars on the grid: id -> its numbers, all present and usable. A value
+    that is not one reads as 0, and validate() reports it."""
+    grid = {}
+    for car_id, entry in (cfg.get("Cars") or {}).items():
+        if not isinstance(entry, dict):
+            continue
+        numbers = {key: _int(entry.get(key)) for key, *_ in CAR_NUMBERS}
+        if numbers["Slots"] > 0:
+            grid[car_id] = {**numbers, "Ai": entry.get("Ai") or "none"}
+    return grid
+
+
+def _object(raw) -> dict:
+    """A part of a hand-edited file, or an empty one if it is not an object."""
+    return raw if isinstance(raw, dict) else {}
+
+
+def _int(raw) -> int:
+    try:
+        return int(raw or 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+def _sessions(cfg: dict) -> list[str]:
+    return [key for key in ("Practice", "Qualify", "Race")
+            if value(cfg, f"Sessions.{key}.Enabled")]
+
+
+def ports(cfg: dict) -> list[PortSpec]:
+    return server_ports(cfg.get("Server", {}))
+
+
+def summary(cfg: dict) -> dict[str, str]:
+    grid = slots(cfg)
+    track, layout = value(cfg, "Event.Track"), value(cfg, "Event.Layout")
+    labels = {"Qualify": "Qualifying"}
+    total = sum(car["Slots"] for car in grid.values())
+    return {
+        "Track": (f"{track} ({layout})" if layout else str(track)) or "—",
+        "Sessions": ", ".join(labels.get(key, key) for key in _sessions(cfg)) or "—",
+        "Cars": f"{len(grid)} ({total} slot{'' if total == 1 else 's'})",
+    }
+
+
+def max_players(cfg: dict) -> int | None:
+    """Slots a player can have, or the cap that keeps some for traffic."""
+    ai = bool(value(cfg, "Options.Ai"))
+    free = sum(car["Slots"] for car in slots(cfg).values()
+               if not (ai and car["Ai"] == "fixed"))
+    cap = _int(value(cfg, "Options.AiMaxPlayers")) if ai else 0
+    return (min(free, cap) if cap > 0 else free) or None
+
+
+def query_players(host: str, cfg: dict, timeout: float = 1.0) -> int | None:
+    """Players connected to a *running* server, or None if it did not answer.
+    Traffic is not counted. The answer also lists every car, hence its size."""
+    return connected_clients(host, cfg.get("Server", {}).get("HttpPort"), "/INFO",
+                             timeout, max_bytes=256 * 1024)
+
+
+# -- validation ------------------------------------------------------------
+
+
+def validate(cfg: dict, game_dir: Path | None,
+             mods_dir: Path | None = None) -> list[str]:
+    """Human-readable problems with a config; empty means good to launch."""
+    if errors := _shape_errors(cfg):
+        return errors
+    errors = _text_errors(cfg) + _field_errors(cfg) + _session_errors(cfg)
+
+    # Both are TCP listeners.
+    server = cfg.get("Server", {})
+    if server.get("HttpPort") is not None and \
+            str(server.get("HttpPort")) == str(server.get("TcpPort")):
+        errors.append("HTTP port and TCP port must be different")
+
+    content = ac_content.available(game_dir, mods_dir)
+    layout, track_errors = _track_errors(cfg, content)
+    return (errors + track_errors + _car_errors(cfg, content, layout)
+            + _traffic_errors(cfg, layout) + _link_errors(cfg))
+
+
+def _shape_errors(cfg: dict) -> list[str]:
+    """A hand-edited file whose parts are not what they should be. Everything after
+    this relies on them."""
+    errors = [f"{section} in {CONFIG_FILENAME} is not an object"
+              for section in CONFIG_SECTIONS
+              if not isinstance(cfg.get(section, {}), dict)]
+    if not errors:
+        errors += [f"{car_id!r} under Cars in {CONFIG_FILENAME} is not an object"
+                   for car_id, entry in cfg.get("Cars", {}).items()
+                   if not isinstance(entry, dict)]
+        errors += [f"{path} in {CONFIG_FILENAME} is not an object"
+                   for path in ("Extra.AiParams", "Extra.IgnoreConfigurationErrors",
+                                "Downloads.Cars", "Downloads.Tracks",
+                                *(f"Plugins.{name}" for name in cfg.get("Plugins", {})))
+                   if not isinstance(get_path(cfg, path, {}), dict)]
+    return errors
+
+
+def _text_errors(cfg: dict) -> list[str]:
+    errors = []
+    name = str(value(cfg, "Server.Name")).strip()
+    if not name:
+        errors.append("Server name must not be empty")
+    # AssettoServer takes this for a link to details hosted elsewhere, and refuses
+    # to start.
+    if re.search(r"x:\w+\Z", name):
+        errors.append(f"Server name must not end in {name[name.rindex('x:'):]!r}: "
+                      "the server reads that as a setting")
+    for field in FIELDS:
+        if field.kind in ("text", "password"):
+            text = value(cfg, field.path)
+            if not isinstance(text, str) or not text.isprintable():
+                errors.append(f"{field.label} must be plain text on one line")
+    if len(str(value(cfg, "Server.AdminPassword"))) < ADMIN_PASSWORD_MIN:
+        errors.append(f"Admin password must be at least {ADMIN_PASSWORD_MIN} characters")
+    return errors
+
+
+def _field_errors(cfg: dict) -> list[str]:
+    """Every number is one and within its limits, and every choice is on its list.
+    The form's own limits only bind a browser."""
+    errors = []
+    checks = [(field.label, value(cfg, field.path), field.minimum, field.maximum)
+              for field in FIELDS if field.kind in ("int", "number")]
+    checks += [(f"{label.title()} of {car_id}", entry.get(key, 0), low, high)
+               for car_id, entry in cfg.get("Cars", {}).items()
+               for key, label, low, high in CAR_NUMBERS]
+    for label, raw, low, high in checks:
+        try:
+            number = float(raw)
+        except (TypeError, ValueError, OverflowError):
+            number = math.nan
+        if isinstance(raw, bool) or not math.isfinite(number):
+            errors.append(f"{label} must be a number")
+        elif not low <= number <= high:
+            errors.append(f"{label} must be between {low} and {high}")
+
+    for field in FIELDS:
+        if field.kind == "select" and value(cfg, field.path) not in dict(field.options):
+            errors.append(f"{field.label} has an unknown value "
+                          f"{value(cfg, field.path)!r}")
+    if _start_seconds(cfg) is None:
+        errors.append(f"Time of day {value(cfg, 'Event.StartTime')!r} is not a "
+                      "24-hour HH:MM time")
+    if _int(value(cfg, "Event.WindMin")) > _int(value(cfg, "Event.WindMax")):
+        errors.append("Wind from must not be more than Wind to")
+    if _int(value(cfg, "Event.Ambient")) + _int(value(cfg, "Event.RoadOffset")) < 0:
+        errors.append("The road must not be below 0 °C")
+    return errors
+
+
+def _start_seconds(cfg: dict) -> int | None:
+    match = re.match(r"([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?\Z",
+                     str(value(cfg, "Event.StartTime")))
+    return int(match[1]) * 3600 + int(match[2]) * 60 if match else None
+
+
+def _session_errors(cfg: dict) -> list[str]:
+    enabled = _sessions(cfg)
+    if not enabled:
+        return ["At least one session must be on"]
+    errors = []
+    if "Race" in enabled and _int(value(cfg, "Sessions.Race.Laps")) <= 0 \
+            and _int(value(cfg, "Sessions.Race.Minutes")) <= 0:
+        errors.append("A race needs a number of laps or minutes")
+    if "Practice" in enabled and len(enabled) > 1 \
+            and _int(value(cfg, "Sessions.Practice.Minutes")) == 0:
+        errors.append("Practice without an end never reaches the next session: give "
+                      "it a number of minutes")
+    return errors
+
+
+def _track_errors(cfg: dict, content: Content) -> tuple[Layout | None, list[str]]:
+    track_id, layout_id = value(cfg, "Event.Track"), value(cfg, "Event.Layout")
+    if not track_id:
+        return None, ["A track must be selected"]
+    if (track := content.track(track_id)) is None:
+        return None, [_missing("Track", track_id)]
+    if (layout := track.layout(layout_id)) is None:
+        return None, [f"Track {track_id!r} has no layout {layout_id!r}"]
+    return layout, []
+
+
+def _missing(kind: str, content_id: str) -> str:
+    return (f"{kind} {content_id!r} was not found. Stock content comes with the "
+            f"{DISPLAY_NAME} server on the Steam page; a mod has to be uploaded on "
+            "the Mods page")
+
+
+def _car_errors(cfg: dict, content: Content, layout: Layout | None) -> list[str]:
+    grid = slots(cfg)
+    if not grid:
+        return ["At least one car needs a slot"]
+    errors = []
+    for car_id, entry in grid.items():
+        car = content.car(car_id)
+        if car is None:
+            errors.append(_missing("Car", car_id))
+        elif car.data is None and not value(cfg, "Options.MissingCarChecksums"):
+            errors.append(f"Car {car_id!r} has no data.acd, so players' copies of it "
+                          "cannot be checked. Allow that under AssettoServer, or "
+                          "give it no slots")
+        if entry["Ai"] not in dict(AI_MODES):
+            errors.append(f"Car {car_id!r} has an unknown AI mode {entry['Ai']!r}")
+    total = sum(car["Slots"] for car in grid.values())
+    if total > MAX_SLOTS:
+        errors.append(f"{total} slots is more than a server can have ({MAX_SLOTS})")
+    elif layout is not None and layout.pits and total > layout.pits:
+        errors.append(f"{total} slots is more than this track's {layout.pits} pits")
+    return errors
+
+
+def _traffic_errors(cfg: dict, layout: Layout | None) -> list[str]:
+    if not value(cfg, "Options.Ai"):
+        return []
+    errors = []
+    if layout is not None and not layout.ai:
+        errors.append("This track has no AI line, so it cannot have AI traffic")
+    modes = {car["Ai"] for car in slots(cfg).values()}
+    if modes and modes <= {"none"}:
+        errors.append("AI traffic is on, but no car is marked for it")
+    if modes == {"fixed"}:
+        errors.append("Every slot is for traffic only, so nobody could join")
+    return errors
+
+
+def _link_errors(cfg: dict) -> list[str]:
+    return [f"The download link for {content_id!r} must start with http:// or https://"
+            for _kind, content_id, link in _links(cfg)
+            if not _is_link(link.get("Url"))]
+
+
+def _is_link(url) -> bool:
+    if not isinstance(url, str) or not url.isprintable() or " " in url:
+        return False
+    try:
+        parts = urlsplit(url)
+        return parts.scheme in ("http", "https") and bool(parts.hostname)
+    except ValueError:
+        return False
+
+
+def _links(cfg: dict) -> list[tuple[str, str, dict]]:
+    """(kind, id, link) for the content this config uses, where there is one. Links
+    of content that is not in use are only kept for when it is again."""
+    used = [("Tracks", value(cfg, "Event.Track")), *(("Cars", car) for car in slots(cfg))]
+    return [(kind, content_id, link) for kind, content_id in used
+            if (link := _object(_object(get_path(cfg, f"Downloads.{kind}"))
+                                .get(content_id))).get("Url")]
+
+
+# -- the server's files ----------------------------------------------------
+
+
+def config_files(cfg: dict, content: Content) -> dict[str, str]:
+    """What the server reads its configuration from: path in its cfg folder ->
+    text."""
+    files = {"server_cfg.ini": _ini(_server_cfg(cfg)),
+             "entry_list.ini": _ini(_entry_list(cfg, content)),
+             "extra_cfg.yml": _extra_cfg(cfg)}
+    if links := _content_links(cfg):
+        files["cm_content/content.json"] = json.dumps(links, indent=2,
+                                                      ensure_ascii=False)
+    return files
+
+
+def _server_cfg(cfg: dict) -> dict[str, dict]:
+    def get(path: str):
+        return value(cfg, path)
+
+    grid = slots(cfg)
+    # The game's own scale: 0 at 13:00, and 16 degrees an hour.
+    sun_angle = 16 * ((_start_seconds(cfg) or 0) - 13 * 3600) / 3600
+    graphics = str(get("Event.Weather"))
+    if get("Event.WeatherFx"):
+        graphics = f"3_clear_type={get('Event.WeatherFxType')}"
+
+    sections = {
+        "SERVER": {
+            "NAME": get("Server.Name"),
+            "CARS": ";".join(grid),
+            "TRACK": get("Event.Track"),
+            "CONFIG_TRACK": get("Event.Layout"),
+            "SUN_ANGLE": sun_angle,
+            "PASSWORD": get("Server.Password"),
+            "ADMIN_PASSWORD": get("Server.AdminPassword"),
+            "UDP_PORT": get("Server.UdpPort"),
+            "TCP_PORT": get("Server.TcpPort"),
+            "HTTP_PORT": get("Server.HttpPort"),
+            "MAX_CLIENTS": sum(car["Slots"] for car in grid.values()),
+            "REGISTER_TO_LOBBY": bool(get("Server.RegisterToLobby")),
+            "CLIENT_SEND_INTERVAL_HZ": 20,
+            "LOOP_MODE": True,
+            "TIME_OF_DAY_MULT": get("Event.TimeMultiplier"),
+            "ABS_ALLOWED": get("Realism.Abs"),
+            "TC_ALLOWED": get("Realism.TractionControl"),
+            "STABILITY_ALLOWED": bool(get("Realism.Stability")),
+            "AUTOCLUTCH_ALLOWED": bool(get("Realism.AutoClutch")),
+            "TYRE_BLANKETS_ALLOWED": bool(get("Realism.TyreBlankets")),
+            "FORCE_VIRTUAL_MIRROR": bool(get("Realism.VirtualMirror")),
+            "FUEL_RATE": get("Realism.Fuel"),
+            "TYRE_WEAR_RATE": get("Realism.TyreWear"),
+            "DAMAGE_MULTIPLIER": get("Realism.Damage"),
+            "ALLOWED_TYRES_OUT": get("Realism.TyresOut"),
+            "START_RULE": get("Realism.JumpStart"),
+            "RACE_OVER_TIME": get("Sessions.Race.OverTime"),
+            "RESULT_SCREEN_TIME": get("Sessions.Race.ResultScreen"),
+            "MAX_BALLAST_KG": max((car["Ballast"] for car in grid.values()), default=0),
+        },
+        # The server keeps the grip at what a session starts with.
+        "DYNAMIC_TRACK": {"SESSION_START": get("Event.Grip")},
+        "WEATHER_0": {
+            "GRAPHICS": graphics,
+            "BASE_TEMPERATURE_AMBIENT": get("Event.Ambient"),
+            "BASE_TEMPERATURE_ROAD": get("Event.RoadOffset"),
+            "VARIATION_AMBIENT": 0,
+            "VARIATION_ROAD": 0,
+            "WIND_BASE_SPEED_MIN": get("Event.WindMin"),
+            "WIND_BASE_SPEED_MAX": get("Event.WindMax"),
+            "WIND_BASE_DIRECTION": get("Event.WindDirection"),
+            "WIND_VARIATION_DIRECTION": 0,
+        },
+    }
+
+    # A session exists when its section does.
+    enabled = _sessions(cfg)
+    if "Practice" in enabled:
+        minutes = _int(get("Sessions.Practice.Minutes"))
+        sections["PRACTICE"] = {"NAME": "Practice", "TIME": minutes or 60,
+                                "INFINITE": not minutes, "IS_OPEN": True}
+    if "Qualify" in enabled:
+        sections["QUALIFY"] = {"NAME": "Qualifying", "IS_OPEN": True,
+                               "TIME": get("Sessions.Qualify.Minutes")}
+    if "Race" in enabled:
+        laps = _int(get("Sessions.Race.Laps"))
+        sections["RACE"] = {
+            "NAME": "Race", "LAPS": laps,
+            # Laps win: a race with both is one of laps to the server too.
+            "TIME": 0 if laps else get("Sessions.Race.Minutes"),
+            "WAIT_TIME": get("Sessions.Race.Wait"),
+            "IS_OPEN": bool(get("Sessions.Race.Open"))}
+    return sections
+
+
+def _entry_list(cfg: dict, content: Content) -> dict[str, dict]:
+    """One [CAR_n] per slot. The server stops at the first missing number, so they
+    are contiguous. Each car's skins are dealt out in turn."""
+    entries: dict[str, dict] = {}
+    traffic = value(cfg, "Options.Ai")
+    for car_id, entry in slots(cfg).items():
+        car = content.car(car_id)
+        skins = car.skins if car else ()
+        for number in range(entry["Slots"]):
+            entries[f"CAR_{len(entries)}"] = {
+                "MODEL": car_id,
+                "SKIN": skins[number % len(skins)] if skins else "",
+                "BALLAST": entry["Ballast"],
+                "RESTRICTOR": entry["Restrictor"],
+                **({"AI": entry["Ai"]} if traffic else {}),
+            }
+    return entries
+
+
+def _ini(sections: dict[str, dict]) -> str:
+    return "\n".join(
+        "\n".join([f"[{name}]", *(f"{key}={_ini_value(raw)}"
+                                  for key, raw in values.items()), ""])
+        for name, values in sections.items())
+
+
+def _ini_value(raw) -> str:
+    if isinstance(raw, bool):
+        return "1" if raw else "0"
+    if isinstance(raw, float):
+        return f"{round(raw, 4):g}"
+    # validate() refuses line breaks. This makes sure of it: one would let a name
+    # or a password write settings of its own.
+    return "".join(char if char.isprintable() else " " for char in str(raw)).strip()
+
+
+def _extra_cfg(cfg: dict) -> str:
+    """AssettoServer's own settings. JSON is YAML too, so this needs no library for
+    it. What was added by hand under Extra is kept, unless the form sets it; each
+    plugin's configuration is a tagged document of its own."""
+    extra = deepcopy(cfg.get("Extra") or {})
+    extra.update({
+        "UseSteamAuth": bool(value(cfg, "Options.SteamAuth")),
+        # Without it Content Manager gets neither the description nor the links.
+        "EnableServerDetails": True,
+        "ServerDescription": str(value(cfg, "Server.Description")),
+        "EnableWeatherFx": bool(value(cfg, "Event.WeatherFx")),
+        "EnableAi": bool(value(cfg, "Options.Ai")),
+        "AiParams": {**extra.get("AiParams", {}),
+                     "MaxPlayerCount": _int(value(cfg, "Options.AiMaxPlayers"))},
+        "IgnoreConfigurationErrors": {
+            **extra.get("IgnoreConfigurationErrors", {}),
+            "MissingCarChecksums": bool(value(cfg, "Options.MissingCarChecksums")),
+            "MissingTrackParams": bool(value(cfg, "Options.MissingTrackParams"))},
+    })
+    documents = [json.dumps(extra, indent=2, ensure_ascii=False)]
+    documents += [f"---\n!{name}\n{json.dumps(settings, indent=2, ensure_ascii=False)}"
+                  for name, settings in (cfg.get("Plugins") or {}).items()]
+    return "\n".join(documents) + "\n"
+
+
+def _content_links(cfg: dict) -> dict:
+    """Content Manager's content.json: where a player can download what they lack.
+    Only content with a link is listed. CM takes one without for a file the server
+    itself hosts, which this one does not, and the download would fail."""
+    links: dict = {}
+    for kind, content_id, link in _links(cfg):
+        entry = {"url": link["Url"]}
+        if link.get("Version"):
+            entry["version"] = str(link["Version"])
+        if kind == "Tracks":
+            links["track"] = entry
+        else:
+            links.setdefault("cars", {})[content_id] = entry
+    return links
+
+
+def place_files(directory: Path, cfg: dict, game_dir: Path, mods_dir: Path) -> None:
+    """Build what the server's container is shown, in `generated`: its config, and
+    copies of the few content files it reads.
+
+    Copies, never links: the container's user must not be handed the store's own
+    files. Missing content is left out, since validate() reports it. Rebuilt from
+    scratch each time, and swapped in whole.
+    """
+    content = ac_content.available(game_dir, mods_dir)
+    target = directory / "generated"
+    staging = directory / "generated.tmp"
+    shutil.rmtree(staging, ignore_errors=True)
+    for name in ("cfg", "content", "system"):
+        (staging / name).mkdir(parents=True)
+
+    for name, text in config_files(cfg, content).items():
+        path = staging / "cfg" / name
+        path.parent.mkdir(exist_ok=True)
+        # The server reads an INI file without a byte order mark as ASCII.
+        path.write_text(text, encoding="utf-8-sig" if path.suffix == ".ini" else "utf-8")
+    for where, source in _content_files(cfg, content, game_dir).items():
+        path = staging / where
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, path)
+
+    shutil.rmtree(target, ignore_errors=True)
+    staging.replace(target)
+
+
+def _content_files(cfg: dict, content: Content, game_dir: Path) -> dict[str, Path]:
+    files = {}
+    surfaces = game_dir / "system" / "data" / "surfaces.ini"
+    if surfaces.is_file():
+        files["system/data/surfaces.ini"] = surfaces
+    for car_id in slots(cfg):
+        if (car := content.car(car_id)) and car.data:
+            files[f"content/cars/{car_id}/data.acd"] = car.data
+    track = content.track(value(cfg, "Event.Track"))
+    if track is not None:
+        layout = value(cfg, "Event.Layout")
+        found = ac_content.track_files(track.path, layout)
+        if value(cfg, "Options.Ai"):
+            found |= ac_content.ai_files(track.path, layout)
+        files |= {f"content/tracks/{track.id}/{where}": path
+                  for where, path in found.items()}
+    return files
+
+
+def server_paths(directory: Path) -> Iterable[Path]:
+    # Only the folder itself. What is in it is the server's, which could have put a
+    # link there, and a chown would follow it.
+    return [directory / "server"]
+
+
+# -- container -------------------------------------------------------------
+
+
+def image(settings: Settings) -> str:
+    return settings.ac_server_image
+
+
+def container(settings: Settings, instance_id: str, host_library: str) -> ContainerSpec:
+    """The server sees its generated files, read-only, and one folder to write in.
+    Neither the Steam library nor instance.json is there."""
+    base = settings.host_instance_dir(instance_id)
+    return ContainerSpec(
+        volumes={
+            f"{base}/server": {"bind": "/data", "mode": "rw"},
+            f"{base}/generated/cfg": {"bind": "/config", "mode": "ro"},
+            f"{base}/generated/content": {"bind": "/data/content", "mode": "ro"},
+            f"{base}/generated/system": {"bind": "/data/system", "mode": "ro"},
+        },
+        user=f"{settings.server_uid}:{settings.server_uid}")
+
+
+def stale(attrs: dict) -> str | None:
+    return None
+
+
+# -- content and the edit form ---------------------------------------------
+
+
+def mods_dir(settings: Settings) -> Path:
+    return settings.ac_mods_dir
+
+
+def catalog(game_dir: Path, mods_dir: Path | None = None) -> dict:
+    content = ac_content.available(game_dir, mods_dir)
+    return {"cars": content.cars, "tracks": content.tracks}
+
+
+def edit_context(cfg: dict, content: dict) -> dict:
+    """Template context for this game's part of the edit form."""
+    grid = cfg.get("Cars") or {}
+    known = {car.id for car in content["cars"]}
+    # A selected car that is gone is still listed, or it could not be deselected.
+    lost = [Car(id=car_id, name=car_id, path=Path()) for car_id in grid
+            if car_id not in known]
+
+    def rows(kind: str, items: Iterable[Car | Track]) -> list[dict]:
+        saved = _object(get_path(cfg, f"Downloads.{kind}"))
+        links = {item.id: _object(saved.get(item.id)) for item in items}
+        return [{"kind": kind, "id": item.id, "name": item.name,
+                 "url": links[item.id].get("Url", ""),
+                 # The mod's own version, until a link is saved with another.
+                 "version": links[item.id].get("Version", item.version)}
+                for item in items if item.package]
+
+    return {
+        "fields": FIELDS,
+        "field": {one.path: one for one in FIELDS},
+        "value": lambda path: value(cfg, path),
+        "cars": lost + list(content["cars"]),
+        "lost_cars": {car.id for car in lost},
+        "car_state": {car_id: entry for car_id, entry in grid.items()
+                      if isinstance(entry, dict)},
+        "ai_modes": AI_MODES,
+        "tracks": content["tracks"],
+        "layout_label": layout_label,
+        "track": value(cfg, "Event.Track"),
+        "layout": value(cfg, "Event.Layout"),
+        "downloads": rows("Tracks", content["tracks"]) + rows("Cars", content["cars"]),
+    }
+
+
+def layout_label(track: Track, layout: Layout) -> str:
+    """A layout's name with its track's, unless it already says it."""
+    if not layout.id or layout.name.lower().startswith(track.name.lower()):
+        return layout.name
+    return f"{track.name}: {layout.name}"
+
+
+def preview(cfg: dict, game_dir: Path | None, mods_dir: Path | None = None) -> str:
+    """The files this config makes, as text for a human."""
+    files = config_files(cfg, ac_content.available(game_dir, mods_dir))
+    return "\n\n".join(f"=== {name} ===\n{text.rstrip()}"
+                       for name, text in files.items()) + "\n"

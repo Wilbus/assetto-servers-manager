@@ -9,10 +9,8 @@ against launcher-produced output (tests/test_acevo_args.py).
 
 from __future__ import annotations
 
-import http.client
 import json
 import shutil
-import urllib.request
 from collections.abc import Iterable
 from functools import lru_cache
 from pathlib import Path
@@ -23,9 +21,10 @@ from ..config import Settings
 from ..mods import ModError, iter_packages
 from ..util.dotpath import get_path, set_path
 from ..util.fs import link_or_copy
+from ..util.status import connected_clients
 from . import kspkg
 from .acevo_log import CAR_LOG_LEVELS
-from .base import ContainerSpec, Field, PortSpec
+from .base import ContainerSpec, Field, PortSpec, server_ports
 
 HERE = Path(__file__).resolve().parent
 SEED = HERE / "default_server_launcher.json"
@@ -36,11 +35,13 @@ APP_ID = 4564210                    # the dedicated server's Steam app
 INSTALL_DIR = "Assetto Corsa EVO Dedicated Server"   # under steamapps/common
 EXECUTABLE = "AssettoCorsaEVOServer.exe"
 CONFIG_FILENAME = "server_launcher.json"
+CONFIG_SECTIONS = ("Server", "Event", "Sessions")
 INSTANCE_DIRS = ("results", "logs", "mods")
 IMAGE_SETTING = "SERVER_IMAGE"
 EDIT_TEMPLATE = "edit_acevo.html"
 HAS_ROSTER = True
 NEEDS_INSTALL = True
+INSTALL_HINT = ""
 LOG_HINT = ("With the default settings, three drivers logged about 0.4 MB an hour. "
             "Keeping the full messages log needs far more (about 22 MB an hour for "
             "three drivers), and so does Trace.")
@@ -226,14 +227,6 @@ CAR_ALIASES = {
     "property_3": "P3",
     "is_mod": "IsMod",
 }
-
-
-# The server's embedded HTTP server answers GET / with a tiny status document,
-# {"clients": N, "version": V, "protocol": P}, served as text/html. Nothing else
-# on that port answers (every other path is a 404), and `clients` is the connected
-# player count. Never routed through a proxy: the target is always local.
-_STATUS_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-_STATUS_MAX_BYTES = 4096
 
 
 @lru_cache(maxsize=32)
@@ -587,20 +580,7 @@ def _apply_cars(cfg: dict, form: dict[str, list[str]]) -> None:
 
 def ports(cfg: dict) -> list[PortSpec]:
     """Ports this config makes the server bind, for conflict checks."""
-    server = cfg.get("Server", {})
-    specs = []
-    for key, protocol in (("TcpPort", "tcp"), ("UdpPort", "udp"), ("HttpPort", "tcp")):
-        try:
-            specs.append(PortSpec(int(server.get(key) or 0), protocol))
-        except (TypeError, ValueError, OverflowError):
-            continue  # validate() says so
-    # TCP and UDP commonly share a number; dedupe on port+protocol.
-    seen, unique = set(), []
-    for spec in specs:
-        if spec.port and spec.key not in seen:
-            seen.add(spec.key)
-            unique.append(spec)
-    return unique
+    return server_ports(cfg.get("Server", {}))
 
 
 def validate(cfg: dict, game_dir: Path | None,
@@ -761,23 +741,13 @@ def max_players(cfg: dict) -> int | None:
 
 
 def query_players(host: str, cfg: dict, timeout: float = 1.0) -> int | None:
-    """Players connected to a *running* server, or None if it did not answer."""
-    try:
-        port = int(cfg.get("Server", {}).get("HttpPort") or 0)
-    except (TypeError, ValueError):
-        return None
-    if not port:
-        return None
-    try:
-        with _STATUS_OPENER.open(f"http://{host}:{port}/",
-                                 timeout=timeout) as response:
-            doc = json.loads(response.read(_STATUS_MAX_BYTES))
-    except (OSError, ValueError, http.client.HTTPException):
-        return None  # starting up, crashed, or not this game on that port
-    clients = doc.get("clients") if isinstance(doc, dict) else None
-    if isinstance(clients, bool) or not isinstance(clients, int) or clients < 0:
-        return None
-    return clients
+    """Players connected to a *running* server, or None if it did not answer.
+
+    Its embedded HTTP server answers GET / with a tiny status document,
+    {"clients": N, "version": V, "protocol": P}, served as text/html. Nothing else
+    on that port answers: every other path is a 404.
+    """
+    return connected_clients(host, cfg.get("Server", {}).get("HttpPort"), "/", timeout)
 
 
 def has_laps(cfg: dict) -> bool:
@@ -923,7 +893,7 @@ def edit_context(cfg: dict, content: dict) -> dict:
     }
 
 
-def preview(cfg: dict, game_dir: Path | None) -> str:
+def preview(cfg: dict, game_dir: Path | None, mods_dir: Path | None = None) -> str:
     """The launch documents this config produces, as text for a human."""
     try:
         docs = acevo_args.build_documents(cfg, game_dir)

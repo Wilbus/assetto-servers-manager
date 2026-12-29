@@ -23,6 +23,7 @@ from .mods import ModError
 from .routes import ROUTERS
 from .services import Services
 from .services import history as player_history
+from .services.ac_mods import AcModService
 from .services.avatars import SteamAvatars
 from .services.history import HistoryRecorder, PlayerHistory
 from .services.instances import InstanceService
@@ -44,9 +45,10 @@ def build_services(settings: Settings, *, docker: DockerController | None = None
                    avatars: SteamAvatars | None = None,
                    history: PlayerHistory | None = None,
                    scheduler: RestartScheduler | None = None) -> Services:
-    # The mod store has to exist before the first upload or catalog read; nothing
-    # else creates it, and an absent directory would silently mean "no mods".
+    # The mod stores have to exist before the first upload or catalog read; nothing
+    # else creates them, and an absent directory would silently mean "no mods".
     settings.mods_dir.mkdir(parents=True, exist_ok=True)
+    settings.ac_mods_dir.mkdir(parents=True, exist_ok=True)
     store = InstanceStore(settings)
     docker = docker or DockerController(settings, store)
     players = players or PlayerProbe(settings.game_host)
@@ -67,6 +69,7 @@ def build_services(settings: Settings, *, docker: DockerController | None = None
         scheduler=scheduler or RestartScheduler(instances, docker),
         instances=instances,
         mods=ModService(settings, store),
+        ac_mods=AcModService(settings, store),
     )
 
 
@@ -100,7 +103,7 @@ def create_app(settings: Settings | None = None, *,
             services.roster.close()
             services.history.close()
 
-    app = FastAPI(title="AC EVO Server Manager", docs_url=None, redoc_url=None,
+    app = FastAPI(title="Assetto Server Manager", docs_url=None, redoc_url=None,
                   openapi_url=None, lifespan=lifespan)
     app.state.services = services
     app.state.auth = services.auth  # read by the requires_auth dependency

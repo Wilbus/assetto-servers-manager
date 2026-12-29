@@ -34,13 +34,31 @@ class PortSpec:
         return f"{self.port}/{self.protocol}"
 
 
+def server_ports(server: dict) -> list[PortSpec]:
+    """The ports in a config's Server section, which every game keeps under the
+    same three names. One that is not a number is left out: validate() says so."""
+    specs = []
+    for key, protocol in (("TcpPort", "tcp"), ("UdpPort", "udp"), ("HttpPort", "tcp")):
+        try:
+            specs.append(PortSpec(int(server.get(key) or 0), protocol))
+        except (TypeError, ValueError, OverflowError):
+            continue
+    # TCP and UDP commonly share a number; dedupe on port+protocol.
+    seen, unique = set(), []
+    for spec in specs:
+        if spec.port and spec.key not in seen:
+            seen.add(spec.key)
+            unique.append(spec)
+    return unique
+
+
 @dataclass(frozen=True)
 class Field:
     """One editable config field, used to render and validate the edit form."""
 
     path: str            # dotted path into the config document
     label: str
-    kind: str            # text | password | int | bool | select | seconds
+    kind: str            # text | area | password | int | number | bool | select | time
     section: str
     options: list[tuple[str, str]] | None = None
     help: str = ""
@@ -72,6 +90,7 @@ class Game(Protocol):
     APP_ID: int                 # the dedicated server's Steam app
     EXECUTABLE: str             # what an install is recognised by
     CONFIG_FILENAME: str        # the config document, in the instance directory
+    CONFIG_SECTIONS: tuple[str, ...]    # its parts that must be objects
     # What the server's container uses of the instance directory, made up front:
     # Docker makes a missing bind source itself, as root.
     INSTANCE_DIRS: tuple[str, ...]
@@ -80,6 +99,7 @@ class Game(Protocol):
     LOG_HINT: str               # how fast its log grows, for the size limit's hint
     HAS_ROSTER: bool            # its log names who is on, for the Players list
     NEEDS_INSTALL: bool         # nothing runs until the Steam app is installed
+    INSTALL_HINT: str           # what the Steam page says about that app, or ""
 
     # -- install --
     def game_dir_in(self, library: Path | str) -> Path: ...
@@ -93,7 +113,8 @@ class Game(Protocol):
     def ports(self, cfg: dict) -> list[PortSpec]: ...
     def summary(self, cfg: dict) -> dict[str, str]: ...
     def max_players(self, cfg: dict) -> int | None: ...
-    def preview(self, cfg: dict, game_dir: Path | None) -> str: ...
+    def preview(self, cfg: dict, game_dir: Path | None,
+                mods_dir: Path | None = None) -> str: ...
 
     # -- content --
     def mods_dir(self, settings: Settings) -> Path: ...

@@ -380,8 +380,10 @@ class InstanceService:
         return SaveResult(cfg, notice=RECREATE_NOTICE.format(reason) if reason else None)
 
     def preview(self, instance: Instance) -> str:
-        return instance.adapter.preview(self.store.load_config(instance),
-                                        self.store.game_dir(instance))
+        game = instance.adapter
+        return game.preview(self.store.load_config(instance),
+                            self.store.game_dir(instance),
+                            game.mods_dir(self.settings))
 
     # -- lifecycle -----------------------------------------------------------
 
