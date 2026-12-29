@@ -79,6 +79,14 @@
             recreates the container on the next Restart, which clears its current
             log.</p>
         </div>
+        <div class="field">
+          <span class="label">Settings file</span>
+          <a class="btn" href="/instances/{{ instance.id }}/export" download
+             data-testid="export">{{ icon('download') }}<span>Export</span></a>
+          <p class="hint">Downloads all saved settings, passwords included. To set
+            this server up on another host, import the file there on the New server
+            page. Mods are not in it.</p>
+        </div>
       </div>
     {% endcall %}
 

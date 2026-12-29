@@ -126,6 +126,7 @@ than in a spawned container. The GUI shows a code box when the prompt appears.
 | `manager/app/services/roster.py` | Follows each running server's log to keep its Players list current. |
 | `manager/app/services/avatars.py` | Looks up and caches each driver's Steam avatar for the Players list. |
 | `manager/app/services/history.py` | Records each running server's player count once a minute, for the History tab. |
+| `manager/app/services/settings_file.py` | The file a server's settings are exported to and imported from. |
 | `manager/app/services/schedule.py` | Restarts servers whose scheduled time has come, and warns in their log first. |
 | `manager/app/web.py` | Rendering, toasts, asset URLs. |
 | `manager/app/games/base.py` | What a game module provides, and the types they share. |
@@ -823,6 +824,27 @@ Each card shows `Restarts 04:00 Europe/Amsterdam · in 5 h 12 min` in
 no calls of its own. Only a running server shows it: the schedule says nothing
 about starting one, so a stopped server's card would be counting down to
 something that will not happen.
+
+## Exporting and importing settings
+
+`services/settings_file.py` writes one JSON document: `format`, `version`, the game's
+config as it is on disk, and from `instance.json` the game, name, log size limit and
+restart schedule. The id, creation date and `steam_library` stay behind, as they only
+mean something on that host. A setting added to `instance.json` has to be added there
+too; one added to a game's config is included by itself. Raise `VERSION` only when an
+older manager would misread the file.
+
+An import always creates a server, through `InstanceStore.create`. It is not refused for
+what `preflight` finds: missing mods and used ports are normal on a new host, and the
+edit page lists them. So **`place_files` runs on a config that has never passed
+`validate()`**, and must neither fail on one nor trust it. Two cases in `ac.py` are there
+for that: only a layout the track has is used (`../../..` as `Event.Layout` would
+otherwise write outside the server's directory), and the entry list is capped (a slot
+count of `1e308` would fill the memory).
+
+What is refused is a file whose parts are of another kind than in `default_config()` (an
+object, a list, text, or another value). The server list reads every config, so one such
+file would take the list down for all of them.
 
 ## Server networking
 

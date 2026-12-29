@@ -37,6 +37,7 @@ from ..util import zones
 from ..util.dotpath import get_path
 from . import history as hist
 from . import schedule as sched
+from . import settings_file
 from .history import HistoryError, PlayerHistory
 from .players import PlayerProbe
 from .roster import RosterWatcher
@@ -393,6 +394,25 @@ class InstanceService:
                                      game=game)
         # Ids are made from names, so a new server can take a deleted one's id; a
         # directory removed by hand never had its history forgotten either.
+        self._forget_history(instance)
+        return instance
+
+    def export(self, instance: Instance) -> str:
+        """The server's saved settings, as a file for import_settings to read."""
+        return settings_file.dump(instance, self.store.load_config(instance))
+
+    def import_settings(self, data: bytes, name: str = "",
+                        steam_library: str | None = None) -> Instance:
+        """A new server with the settings in an exported file. `name` replaces the
+        one in it."""
+        settings = settings_file.load(data)
+        instance = self.store.create(
+            name=name.strip() or settings.name or "Imported server",
+            cfg=settings.config, steam_library=steam_library or None,
+            game=settings.game)
+        instance.log_max_mb = settings.log_max_mb
+        instance.restart_schedule = settings.restart_schedule
+        self.store.save_meta(instance)
         self._forget_history(instance)
         return instance
 

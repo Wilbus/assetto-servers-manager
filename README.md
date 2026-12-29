@@ -167,6 +167,23 @@ keeps the car id; it is worth doing after updating the manager.
 **The server dies on start with `Couldn't read file table from packfile`.** One of
 its selected mods has a bad `.kspkg`. Re-upload it, or deselect its cars.
 
+## Moving a server to another host
+
+1. On the server's settings page, under **Instance**, press **Export**. The file has
+   everything saved for that server, for either game: settings, passwords, download
+   links, log size limit and restart schedule.
+2. On the other host's manager, open **New server** and pick the file under **Import a
+   server**.
+3. Upload the mods the server uses on that host's **Mods** page. The new server's
+   settings page lists what is still missing, and any port that is already in use.
+4. [Forward the ports](#which-ports-to-forward) to the new host.
+
+Importing always adds a new server, so on the same host it makes a copy. Mods, logs,
+the player count history and the admin and ban lists are not in the file. A restart
+schedule without a time zone follows the new manager's.
+
+Keep the file private: anyone who has it can read the server's passwords.
+
 ## Player count
 
 Each server card shows a live `players / max` count. A running server showing

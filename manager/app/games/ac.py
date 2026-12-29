@@ -405,7 +405,7 @@ def slots(cfg: dict) -> dict[str, dict]:
             continue
         numbers = {key: _int(entry.get(key)) for key, *_ in CAR_NUMBERS}
         if numbers["Slots"] > 0:
-            grid[car_id] = {**numbers, "Ai": entry.get("Ai") or "none",
+            grid[car_id] = {**numbers, "Ai": str(entry.get("Ai") or "none"),
                             "Reserved": _steam_ids(entry.get("Reserved"))}
     return grid
 
@@ -870,7 +870,8 @@ def _entry_list(cfg: dict, content: Content) -> dict[str, dict]:
     for car_id, entry in slots(cfg).items():
         car = content.car(car_id)
         skins = car.skins if car else ()
-        for number in range(entry["Slots"]):
+        # Capped, as this is also written for a config that validate() refuses.
+        for number in range(min(entry["Slots"], MAX_SLOTS)):
             entries[f"CAR_{len(entries)}"] = {
                 "MODEL": car_id,
                 "SKIN": skins[number % len(skins)] if skins else "",
@@ -912,10 +913,10 @@ def _extra_cfg(cfg: dict) -> str:
         "ServerDescription": str(value(cfg, "Server.Description")),
         "EnableWeatherFx": bool(value(cfg, "Event.WeatherFx")),
         "EnableAi": bool(value(cfg, "Options.Ai")),
-        "AiParams": {**extra.get("AiParams", {}),
+        "AiParams": {**_object(extra.get("AiParams")),
                      "MaxPlayerCount": _int(value(cfg, "Options.AiMaxPlayers"))},
         "IgnoreConfigurationErrors": {
-            **extra.get("IgnoreConfigurationErrors", {}),
+            **_object(extra.get("IgnoreConfigurationErrors")),
             "MissingCarChecksums": bool(value(cfg, "Options.MissingCarChecksums")),
             "MissingTrackParams": bool(value(cfg, "Options.MissingTrackParams"))},
     })
@@ -985,8 +986,10 @@ def _content_files(cfg: dict, content: Content, game_dir: Path) -> dict[str, Pat
         if (car := content.car(car_id)) and car.data:
             files[f"content/cars/{car_id}/data.acd"] = car.data
     track = content.track(value(cfg, "Event.Track"))
-    if track is not None:
-        layout = value(cfg, "Event.Layout")
+    layout = value(cfg, "Event.Layout")
+    # Only a layout the track has: its name becomes part of paths, and an imported
+    # config gets here without having been through validate().
+    if track is not None and track.layout(layout) is not None:
         found = ac_content.track_files(track.path, layout)
         if value(cfg, "Options.Ai"):
             found |= ac_content.ai_files(track.path, layout)

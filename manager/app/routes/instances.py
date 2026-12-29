@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from fastapi import APIRouter, Depends, Form, Query, Request
+from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
 from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 
 from ..auth import requires_auth
 from ..docker_ctl import DockerError
 from ..games import DEFAULT_GAME, GAMES
 from ..instances import Instance, InstanceError
+from ..services import settings_file
 from ..services.instances import PreflightError
 from ..web import InstanceDep, Svc, Toast, is_htmx, redirect, render
 
@@ -77,8 +78,9 @@ def history(request: Request, instance: InstanceDep, services: Svc,
 
 
 def _new_page(request: Request, services: Svc, error: str | None = None,
-              picked: str = DEFAULT_GAME):
-    return render(request, "new.html", error=error, games=GAMES, picked=picked,
+              import_error: str | None = None, picked: str = DEFAULT_GAME):
+    return render(request, "new.html", error=error, import_error=import_error,
+                  games=GAMES, picked=picked,
                   library=services.settings.host_library_dir)
 
 
@@ -97,6 +99,25 @@ def create_instance(request: Request, services: Svc, name: str = Form(...),
     return redirect(request, f"/instances/{instance.id}/edit",
                     Toast(f"Created {instance.name}. Pick a track and cars, then "
                           "save."))
+
+
+@router.post("/instances/import")
+def import_instance(request: Request, services: Svc,
+                    settings: UploadFile = File(...), name: str = Form(""),
+                    steam_library: str = Form("")):
+    """A new server from a file that export_instance made, here or elsewhere."""
+    if not settings.filename:
+        return _new_page(request, services, import_error="No file was selected.")
+    try:
+        # One byte more than may be there, so a larger file is seen to be one.
+        instance = services.instances.import_settings(
+            settings.file.read(settings_file.MAX_BYTES + 1), name,
+            steam_library.strip())
+    except InstanceError as exc:
+        return _new_page(request, services, import_error=str(exc))
+    # That page lists what this host lacks for it, such as a mod or a free port.
+    return redirect(request, f"/instances/{instance.id}/edit",
+                    Toast(f"Imported {instance.name}."))
 
 
 # -- edit --------------------------------------------------------------------- #
@@ -174,6 +195,15 @@ async def save_instance(request: Request, instance: InstanceDep, services: Svc):
 def preview(instance: InstanceDep, services: Svc):
     """What will actually be handed to the server."""
     return services.instances.preview(instance)
+
+
+@router.get("/instances/{instance_id}/export")
+def export_instance(instance: InstanceDep, services: Svc):
+    """The saved settings as a download. They include the server's passwords."""
+    return Response(
+        services.instances.export(instance), media_type="application/json",
+        headers={"Cache-Control": "no-store", "Content-Disposition":
+                 f'attachment; filename="{instance.id}-settings.json"'})
 
 
 # -- lifecycle ---------------------------------------------------------------- #

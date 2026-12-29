@@ -435,8 +435,12 @@ class InstanceStore:
         for subdirectory in instance.adapter.INSTANCE_DIRS:
             (directory / subdirectory).mkdir(parents=True)
         self.save_meta(instance)
-        self.save_config(instance, cfg if cfg is not None
-                         else instance.adapter.default_config())
+        try:
+            self.save_config(instance, cfg if cfg is not None
+                             else instance.adapter.default_config())
+        except Exception:
+            self.delete(instance)       # or it would be listed without a config
+            raise
         self.grant_server_access(instance)
         return instance
 
