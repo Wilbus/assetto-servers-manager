@@ -13,12 +13,12 @@ from docker.models.containers import ExecResult
 from requests.exceptions import ReadTimeout
 
 from app.docker_ctl import (
-    MODS_BIND,
     DockerController,
     DockerError,
     _parse_docker_time,
     log_config,
 )
+from app.games.acevo import MODS_BIND
 from app.instances import Instance
 from fakes import StubDockerClient
 

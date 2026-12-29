@@ -16,8 +16,9 @@ from datetime import datetime, timezone
 
 from ..config import Settings
 from ..docker_ctl import MISSING, DockerController, DockerError, Status
-from ..games import acevo
+from ..games import DEFAULT_GAME, acevo
 from ..games.acevo_log import Driver
+from ..games.base import PortSpec
 from ..instances import (
     DAY_LABELS,
     LOG_MAX_MB_RANGE,
@@ -26,6 +27,7 @@ from ..instances import (
     SCHEDULE_FORM_FIELDS,
     Instance,
     InstanceError,
+    InstanceNotFound,
     InstanceStore,
     parse_log_max_mb,
     parse_restart_schedule,
@@ -61,7 +63,7 @@ class InstanceRow:
     status: Status | None          # None when Docker could not be asked
     error: str | None
     summary: dict[str, str] = field(default_factory=dict)
-    ports: list[acevo.PortSpec] = field(default_factory=list)
+    ports: list[PortSpec] = field(default_factory=list)
     players: int | None = None     # None: not running, or it did not answer
     max_players: int | None = None
     next_restart: sched.NextRestart | None = None   # None: no schedule
@@ -191,10 +193,10 @@ class InstanceService:
             instance=instance,
             status=status,
             error=docker_error or problem,
-            summary=acevo.summary(cfg) if cfg else {},
-            ports=acevo.ports(cfg) if cfg else [],
+            summary=instance.adapter.summary(cfg) if cfg else {},
+            ports=instance.adapter.ports(cfg) if cfg else [],
             players=counts.get(instance.id),
-            max_players=acevo.max_players(cfg) if cfg else None,
+            max_players=instance.adapter.max_players(cfg) if cfg else None,
             # Only a running server has a restart coming: the schedule says
             # nothing about starting one, so a stopped server's card would be
             # counting down to something that will not happen.
@@ -215,8 +217,8 @@ class InstanceService:
         return self.rows([instance])[0]
 
     def players_view(self, instance: Instance) -> PlayersView:
-        """Who is on a server: names from its log (followed live by the roster
-        watcher), checked against the count the server itself reports."""
+        """Who is on an AC EVO server: names from its log (followed live by the
+        roster watcher), checked against the count the server itself reports."""
         row = self.row(instance)
         try:
             cfg = self.store.load_config(instance)
@@ -260,8 +262,9 @@ class InstanceService:
         so a start refused for a port clash shows the same reason on the page it
         bounces to.
         """
-        errors = acevo.validate(cfg, self.store.game_dir(instance),
-                                self.settings.mods_dir)
+        game = instance.adapter
+        errors = game.validate(cfg, self.store.game_dir(instance),
+                               game.mods_dir(self.settings))
         errors += self.store.port_conflicts(instance, cfg)
         try:
             errors += self.docker.host_port_conflicts(instance, cfg)
@@ -273,8 +276,9 @@ class InstanceService:
 
     def edit_view(self, instance: Instance, cfg: dict) -> dict:
         """Template context for the edit page, from `cfg` as given (saved or not)."""
+        game = instance.adapter
         game_dir = self.store.game_dir(instance)
-        installed = acevo.is_installed(game_dir)
+        installed = game.is_installed(game_dir)
         try:
             recreate_reason = self.docker.needs_recreate(instance)
         except DockerError:
@@ -283,7 +287,7 @@ class InstanceService:
             "instance": instance,
             "cfg": cfg,
             "installed": installed,
-            "executable": acevo.EXECUTABLE,
+            "game": game,
             "game_dir": game_dir,
             "row": self.row(instance),
             "recreate_reason": recreate_reason,
@@ -294,22 +298,24 @@ class InstanceService:
             "restart_message_max": RESTART_MESSAGE_MAX,
             "zone_hint_for": self.zone_hint,
             "get": get_path,
-            **acevo.edit_context(cfg, self._catalog(instance, installed)),
+            **game.edit_context(cfg, self._catalog(instance)),
         }
 
     def fragment_view(self, instance: Instance, form: dict[str, list[str]]) -> dict:
-        """Context for the mode-dependent region, with an in-flight form applied.
+        """Context for the mode-dependent region of the AC EVO form, with an
+        in-flight form applied.
 
         A real fragment request carries the form's hidden `cars_present` marker.
         Without it (a direct URL hit) apply_form would read every absent checkbox
         as "off", so the view falls back to the saved config.
         """
+        if instance.game != acevo.KEY:
+            raise InstanceNotFound(f"{instance.name} has no mode-dependent settings")
         cfg = self.store.load_config(instance)
         view = (acevo.apply_form(deepcopy(cfg), form)
                 if "cars_present" in form else cfg)
-        installed = acevo.is_installed(self.store.game_dir(instance))
         return {"cfg": view, "get": get_path,
-                **acevo.edit_context(view, self._catalog(instance, installed))}
+                **acevo.edit_context(view, self._catalog(instance))}
 
     def save(self, instance: Instance, form: dict[str, list[str]]) -> SaveResult:
         typed = {name: form[name][0] for name in ("display_name", "log_max_mb")
@@ -337,7 +343,7 @@ class InstanceService:
 
         saved_cfg = self.store.load_config(instance)
         try:
-            cfg = acevo.apply_form(deepcopy(saved_cfg), form)
+            cfg = instance.adapter.apply_form(deepcopy(saved_cfg), form)
         except ValueError as exc:  # a number field that is not a number
             return SaveResult(saved_cfg,
                               [f"Invalid value: {exc}", *schedule_errors],
@@ -374,13 +380,15 @@ class InstanceService:
         return SaveResult(cfg, notice=RECREATE_NOTICE.format(reason) if reason else None)
 
     def preview(self, instance: Instance) -> str:
-        return acevo.preview(self.store.load_config(instance),
-                             self.store.game_dir(instance))
+        return instance.adapter.preview(self.store.load_config(instance),
+                                        self.store.game_dir(instance))
 
     # -- lifecycle -----------------------------------------------------------
 
-    def create(self, name: str, steam_library: str | None) -> Instance:
-        instance = self.store.create(name=name, steam_library=steam_library or None)
+    def create(self, name: str, steam_library: str | None,
+               game: str = DEFAULT_GAME) -> Instance:
+        instance = self.store.create(name=name, steam_library=steam_library or None,
+                                     game=game)
         # Ids are made from names, so a new server can take a deleted one's id; a
         # directory removed by hand never had its history forgotten either.
         self._forget_history(instance)
@@ -426,17 +434,18 @@ class InstanceService:
             return False  # an unreachable daemon must not block removing a server
 
     def _prepare_start(self, instance: Instance) -> None:
-        """Refuse a saved config that would not run, and put its mods in place.
+        """Refuse a saved config that would not run, and put its files in place.
 
-        Mods are re-materialised on every start as well as on save: a package may
-        have been uploaded or deleted since this config was last written.
+        They are placed on every start as well as on save: a mod may have been
+        uploaded or deleted since this config was last written.
         """
         cfg = self.store.load_config(instance)
         if errors := self.preflight(instance, cfg):
             raise PreflightError(errors)
-        self.store.sync_mods(instance, cfg)
+        self.store.sync_files(instance, cfg)
 
-    def _catalog(self, instance: Instance, installed: bool) -> dict:
-        if not installed:
+    def _catalog(self, instance: Instance) -> dict:
+        game, game_dir = instance.adapter, self.store.game_dir(instance)
+        if game.NEEDS_INSTALL and not game.is_installed(game_dir):
             return {"cars": [], "events": {}}
-        return acevo.catalog(self.store.game_dir(instance), self.settings.mods_dir)
+        return game.catalog(game_dir, game.mods_dir(self.settings))

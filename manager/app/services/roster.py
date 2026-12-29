@@ -125,8 +125,8 @@ class RosterWatcher:
     # -- work ------------------------------------------------------------------
 
     def sync(self) -> None:
-        """Follow every running server; stop following the rest. Called by the
-        supervisor, and directly by tests."""
+        """Follow every running server whose log names its players; stop following
+        the rest. Called by the supervisor, and directly by tests."""
         try:
             statuses = self.docker.statuses()
         except DockerError:
@@ -135,7 +135,8 @@ class RosterWatcher:
         running: dict[str, Instance] = {}
         for instance in self.store.list():
             status = statuses.get(self.docker.container_name(instance))
-            if status is not None and status.running:
+            if (status is not None and status.running
+                    and instance.adapter.HAS_ROSTER):
                 running[instance.id] = instance
 
         with self._lock:

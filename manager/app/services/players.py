@@ -10,7 +10,6 @@ from __future__ import annotations
 from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 
-from ..games import acevo
 from ..instances import Instance
 
 
@@ -23,8 +22,8 @@ class PlayerProbe:
 
     def counts(self, targets: Iterable[tuple[Instance, dict]]) -> dict[str, int | None]:
         """Player count per instance id. Pass only instances that are running."""
-        futures = {instance.id: self._pool.submit(acevo.query_players, self.host,
-                                                  cfg, self.timeout)
+        futures = {instance.id: self._pool.submit(instance.adapter.query_players,
+                                                  self.host, cfg, self.timeout)
                    for instance, cfg in targets}
         return {instance_id: future.result() for instance_id, future in futures.items()}
 

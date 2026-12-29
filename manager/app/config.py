@@ -95,7 +95,7 @@ class Settings:
 
         This is the *menu*, not what any server loads. Each instance gets its own
         flat subset materialised under its instance directory -- see
-        InstanceStore.sync_mods.
+        InstanceStore.sync_files.
         """
         return self.data_dir / "mods"
 

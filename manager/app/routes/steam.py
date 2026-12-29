@@ -1,4 +1,4 @@
-"""Installing the dedicated server with steamcmd, followed live over SSE; and
+"""Installing the dedicated servers with steamcmd, followed live over SSE; and
 players' Steam avatars, for the Players list."""
 
 from __future__ import annotations
@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, Response, StreamingResponse
 
 from ..auth import requires_auth
-from ..games import acevo
+from ..games import DEFAULT_GAME, GAMES
 from ..services.avatars import is_steam_id
 from ..steam import Job, SteamError
 from ..streams import SSE_HEADERS, drain, sse
@@ -39,26 +39,33 @@ def status_frame(job: Job | None) -> str:
 
 @router.get("/steam", response_class=HTMLResponse)
 def steam_page(request: Request, services: Svc):
-    game_dir = acevo.game_dir_in(services.settings.library_dir)
-    return render(request, "steam.html", game_dir=game_dir,
-                  installed=acevo.is_installed(game_dir),
-                  display_name=acevo.DISPLAY_NAME, app_id=acevo.APP_ID,
+    installs = []
+    for key, game in GAMES.items():
+        game_dir = game.game_dir_in(services.settings.library_dir)
+        installs.append({"game": game, "game_dir": game_dir,
+                         "installed": game.is_installed(game_dir),
+                         "testid": "install" if key == DEFAULT_GAME
+                         else f"install-{key}"})
+    return render(request, "steam.html", installs=installs,
                   library=services.settings.host_library_dir,
                   have_credentials=bool(services.settings.steam_user))
 
 
 @router.post("/steam/install")
-def steam_install(request: Request, services: Svc, verify_files: str = Form("")):
+def steam_install(request: Request, services: Svc, key: str = Form(DEFAULT_GAME, alias="game"),
+                  verify_files: str = Form("")):
     settings = services.settings
     try:
+        if (game := GAMES.get(key)) is None:
+            raise SteamError(f"Unknown game {key!r}")
         services.steam.install_app(
             library=settings.library_dir,
-            app_id=acevo.APP_ID,
-            target=acevo.game_dir_in(settings.library_dir),
+            app_id=game.APP_ID,
+            target=game.game_dir_in(settings.library_dir),
             username=settings.steam_user,
             password=settings.steam_pass,
             validate=bool(verify_files),
-            title=f"Installing {acevo.DISPLAY_NAME}",
+            title=f"Installing {game.DISPLAY_NAME}",
         )
     except SteamError as exc:
         toast = Toast(str(exc), "error")
@@ -66,7 +73,7 @@ def steam_install(request: Request, services: Svc, verify_files: str = Form(""))
             return redirect(request, "/steam", toast)
         return notify(request, PlainTextResponse("", status_code=400), toast)
 
-    toast = Toast(f"Started installing {acevo.DISPLAY_NAME}.")
+    toast = Toast(f"Started installing {game.DISPLAY_NAME}.")
     if not is_htmx(request):
         return redirect(request, "/steam", toast)
     # The page reconnects its job stream on this event instead of reloading.

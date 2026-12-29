@@ -4,7 +4,7 @@ This module deliberately knows nothing about cars. A package is a named director
 of files; what those files *declare* is `games.acevo.mod_cars`'s business.
 
 The store is not what any server reads. Each instance materialises its own flat
-subset of it -- see `InstanceStore.sync_mods`. Two reasons the runtime layout is
+subset of it -- see `InstanceStore.sync_files`. Two reasons the runtime layout is
 flat while the store is foldered:
 
 * ServerLauncher.dll scans the mods folder with a non-recursive `*.json` glob, so
@@ -55,7 +55,7 @@ class Package:
         mod guide warns about. Materialising flat makes that difference disappear.
 
         Dot-prefixed files are ours, not the mod's (see PROVENANCE). They must not
-        appear here: sync_mods links everything this returns straight into the
+        appear here: sync_files links everything this returns straight into the
         folder the server reads.
         """
         return sorted(p for p in self.path.rglob("*")

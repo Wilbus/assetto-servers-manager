@@ -19,7 +19,7 @@ import threading
 import zipfile
 from pathlib import Path
 
-from app import instances, mods
+from app import mods
 from app.config import Settings
 from app.games import acevo
 from app.instances import InstanceError, InstanceStore
@@ -194,7 +194,7 @@ def test_only_selected_packages_are_materialised() -> None:
 
     cfg = {"Event": {"Cars": [{"name": "want", "is_selected": True},
                               {"name": "nope", "is_selected": False}]}}
-    store.sync_mods(instance, cfg)
+    store.sync_files(instance, cfg)
 
     live = sorted(p.name for p in store.mods_dir_for(instance.id).iterdir())
     assert live == ["wanted.json", "wanted.kspkg"], live
@@ -210,11 +210,11 @@ def test_deselecting_removes_the_content() -> None:
     store, instance = _store_with_instance(root)
     _package(store.settings.mods_dir, "pack", [{"name": "car"}], "pack.kspkg")
 
-    store.sync_mods(instance, {"Event": {"Cars": [
+    store.sync_files(instance, {"Event": {"Cars": [
         {"name": "car", "is_selected": True}]}})
     assert list(store.mods_dir_for(instance.id).iterdir())
 
-    store.sync_mods(instance, {"Event": {"Cars": [
+    store.sync_files(instance, {"Event": {"Cars": [
         {"name": "car", "is_selected": False}]}})
     assert not list(store.mods_dir_for(instance.id).iterdir())
     shutil.rmtree(root)
@@ -226,9 +226,9 @@ def test_instances_do_not_see_each_others_mods() -> None:
     second = store.create(name="other", cfg={"Event": {"Cars": []}})
     _package(store.settings.mods_dir, "pack", [{"name": "car"}])
 
-    store.sync_mods(first, {"Event": {"Cars": [{"name": "car",
+    store.sync_files(first, {"Event": {"Cars": [{"name": "car",
                                                 "is_selected": True}]}})
-    store.sync_mods(second, {"Event": {"Cars": [{"name": "car",
+    store.sync_files(second, {"Event": {"Cars": [{"name": "car",
                                                  "is_selected": False}]}})
     assert list(store.mods_dir_for(first.id).iterdir())
     assert not list(store.mods_dir_for(second.id).iterdir())
@@ -248,7 +248,7 @@ def test_flatten_collision_is_refused() -> None:
     cfg = {"Event": {"Cars": [{"name": "car_one", "is_selected": True},
                               {"name": "car_two", "is_selected": True}]}}
     try:
-        store.sync_mods(instance, cfg)
+        store.sync_files(instance, cfg)
     except InstanceError as exc:
         assert "car.json" in str(exc), exc
     else:
@@ -341,7 +341,7 @@ def test_upload_refuses_to_merge_into_an_existing_package() -> None:
 
 
 def test_bookkeeping_files_never_reach_the_server() -> None:
-    """sync_mods links everything Package.files returns straight into the folder the
+    """sync_files links everything Package.files returns straight into the folder the
     game reads, so our own sidecar has to be invisible to it."""
     root = Path(tempfile.mkdtemp())
     store, instance = _store_with_instance(root)
@@ -352,7 +352,7 @@ def test_bookkeeping_files_never_reach_the_server() -> None:
     assert mods.PROVENANCE not in names, names
     assert Package("pack", path).provenance["car_id"] == "car"
 
-    store.sync_mods(instance, {"Event": {"Cars": [
+    store.sync_files(instance, {"Event": {"Cars": [
         {"name": "car", "is_selected": True}]}})
     live = sorted(p.name for p in store.mods_dir_for(instance.id).iterdir())
     assert live == ["pack.json", "pack.kspkg"], live
@@ -460,7 +460,7 @@ def test_two_syncs_of_one_server_take_turns(monkeypatch) -> None:
     cfg = {"Event": {"Cars": [{"name": "car", "is_selected": True}]}}
 
     inside, release = threading.Event(), threading.Event()
-    link = instances.link_or_copy
+    link = acevo.link_or_copy
 
     def slow_first_link(source, target) -> None:
         if not inside.is_set():
@@ -468,12 +468,12 @@ def test_two_syncs_of_one_server_take_turns(monkeypatch) -> None:
             release.wait(5)
         link(source, target)
 
-    monkeypatch.setattr(instances, "link_or_copy", slow_first_link)
+    monkeypatch.setattr(acevo, "link_or_copy", slow_first_link)
     failures = []
 
     def sync() -> None:
         try:
-            store.sync_mods(instance, cfg)
+            store.sync_files(instance, cfg)
         except Exception as exc:  # noqa: BLE001 - reported by the test
             failures.append(exc)
 

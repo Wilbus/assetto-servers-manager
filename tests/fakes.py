@@ -18,7 +18,6 @@ from urllib.parse import parse_qs, urlsplit
 from docker.errors import ImageNotFound, NotFound
 
 from app.docker_ctl import MISSING, DockerController, DockerError, Status
-from app.games import acevo
 from app.instances import Instance
 from app.services.avatars import PLAYER_SUMMARIES
 
@@ -124,7 +123,7 @@ class FakeDocker(DockerController):
         self._check("host_port_conflicts")
         mine = self.container_name(instance)
         return [f"Port {spec.key} is already published by container {owner!r}"
-                for spec in acevo.ports(cfg)
+                for spec in instance.adapter.ports(cfg)
                 if (owner := self.taken_ports.get(spec.key)) and owner != mine]
 
     # -- lifecycle ------------------------------------------------------------

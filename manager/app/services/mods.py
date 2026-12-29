@@ -1,4 +1,4 @@
-"""Mod packages as the user handles them: upload, correct, re-read, delete.
+"""AC EVO mod packages as the user handles them: upload, correct, re-read, delete.
 
 `app.mods` is the content-agnostic store (directories, safe extraction). This layer
 is where a package meets the game: `games.acevo` reads what cars it declares, this
@@ -17,7 +17,7 @@ from pathlib import Path
 from .. import mods
 from ..config import Settings
 from ..games import acevo
-from ..instances import InstanceError, InstanceStore
+from ..instances import Instance, InstanceError, InstanceStore
 from ..mods import ModError, Package
 from ..util.fs import chown_tree
 
@@ -51,7 +51,7 @@ class ModService:
         when that instance has selected one of its cars.
         """
         selections: list[tuple[str, set[str]]] = []  # names can repeat
-        for instance in self.store.list():
+        for instance in self._instances():
             try:
                 cfg = self.store.load_config(instance)
             except InstanceError:
@@ -185,13 +185,17 @@ class ModService:
 
     def resync_all(self) -> None:
         """Re-materialise every instance's mod folder from the current store."""
-        for instance in self.store.list():
+        for instance in self._instances():
             try:
-                self.store.sync_mods(instance, self.store.load_config(instance))
+                self.store.sync_files(instance, self.store.load_config(instance))
             except InstanceError:
                 continue  # its edit page reports why on the next visit
 
     # -- internals -----------------------------------------------------------
+
+    def _instances(self) -> list[Instance]:
+        """The servers this store is for."""
+        return [one for one in self.store.list() if one.game == acevo.KEY]
 
     def _finish(self, package: Package, record: dict) -> None:
         package.write_provenance(record)

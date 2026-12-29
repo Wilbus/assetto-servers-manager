@@ -8,6 +8,8 @@ import pytest
 
 from app.config import load_settings
 from app.docker_ctl import MISSING, DockerController, Status, _status_from_summary
+from app.games import acevo
+from app.instances import InstanceError
 from app.services.instances import InstanceRow
 from app.util.dotpath import get_path, set_path
 from app.util.text import strip_ansi, visible_line
@@ -100,19 +102,44 @@ def test_server_image_setting_is_used(settings, services, new_instance) -> None:
 
 
 def test_old_instance_keys_are_dropped_on_save(services, new_instance) -> None:
-    """instance.json written when the manager hosted other games and bridge
-    networking: those keys go, anything else unknown is kept."""
+    """instance.json written when a server chose its own networking: that key
+    goes, anything else unknown is kept."""
     instance = new_instance()
     path = services.store.dir_for(instance.id) / "instance.json"
     meta = json.loads(path.read_text())
-    assert not {"game", "network_mode"} & set(meta)
-    path.write_text(json.dumps({**meta, "game": "acevo", "network_mode": "bridge",
-                                "note": "mine"}))
+    assert "network_mode" not in meta
+    path.write_text(json.dumps({**meta, "network_mode": "bridge", "note": "mine"}))
 
     services.store.save_meta(services.store.get(instance.id))
 
     saved = json.loads(path.read_text())
     assert saved == {**meta, "note": "mine"}
+
+
+def test_a_server_that_names_no_game_is_ac_evo(services, new_instance) -> None:
+    """Every server saved before the manager hosted more than one."""
+    instance = new_instance()
+    path = services.store.dir_for(instance.id) / "instance.json"
+    meta = json.loads(path.read_text())
+    assert meta.pop("game") == "acevo"
+    path.write_text(json.dumps(meta))
+
+    found = services.store.get(instance.id)
+    assert found.game == "acevo"
+    assert found.adapter is acevo
+
+
+def test_a_server_for_an_unknown_game_is_left_out(services, new_instance) -> None:
+    """One saved by a newer manager, say: the rest are still listed."""
+    kept, other = new_instance("Kept"), new_instance("Other", port=9710)
+    path = services.store.dir_for(other.id) / "instance.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "game": "chess"}))
+
+    assert [one.id for one in services.store.list()] == [kept.id]
+    with pytest.raises(InstanceError, match="chess"):
+        services.store.get(other.id)
+    with pytest.raises(InstanceError, match="chess"):
+        services.store.create("New", game="chess")
 
 
 # -- players -------------------------------------------------------------------- #
