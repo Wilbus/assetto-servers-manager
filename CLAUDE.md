@@ -54,14 +54,22 @@ acevo-manager  (the only long-running service)
 ├── steamcmd  (subprocess, under a pty)  → installs into the Steam library
 └── Docker socket
     ├── acevo-<instance-a>   wine AssettoCorsaEVOServer.exe   9700/8081
-    ├── acevo-<instance-b>   wine AssettoCorsaEVOServer.exe   9701/8082
+    ├── acevo-<instance-b>   AssettoServer                    9600/8081
     └── ...                  one container per server
 ```
 
-The manager hosts Assetto Corsa EVO and nothing else: `manager/app/games/acevo.py`
-is called directly, with no adapter layer in between.
+There are two games, and each is one module: `games/acevo.py` and `games/ac.py`.
+`games/base.py` lists what such a module provides (`Game`), `games.GAMES` maps the key
+to it, and `Instance.adapter` is the one a server uses. `instance.json` holds the key as
+`game`; without one the server is AC EVO, as every server was before there were two.
+Shared code goes through the adapter and does not ask which game it has. The exceptions
+are the Mods page with its two services, and what only AC EVO has: the Players list and
+the edit page's mode fragment. Containers are named `acevo-<id>` for both games:
+renaming them would lose track of running servers.
 
-Two rules explain most of the design:
+Two rules explain most of the design. The second, the Steam library, the launch
+encoder, the Debug settings, Mods internals and the Players list are about AC EVO; the
+other game has [its own section](#assetto-corsa).
 
 **Config lives on disk, runtime state lives in Docker.** Each instance is a
 directory under `data/instances/<id>/`. Nothing caches which servers are running —
@@ -90,11 +98,13 @@ declares must be a host path: that is what `HOST_DATA_DIR` and `HOST_LIBRARY_DIR
 <library>/
 ├── steamcmd/                              downloaded on first use
 ├── steamcmd-home/                         sentry file, so Steam Guard is asked once
-└── steamapps/common/Assetto Corsa EVO Dedicated Server/
+└── steamapps/common/
+    ├── Assetto Corsa EVO Dedicated Server/        app 4564210
+    └── Assetto Corsa Dedicated Server/            app 302550, for its content only
 ```
 
 It is mounted read-write into the manager, which owns installs, and read-only into
-every server container. An empty directory is a supported cold start.
+every AC EVO server's container. An empty directory is a supported cold start.
 
 ### Why steamcmd runs under a pty
 
@@ -108,7 +118,8 @@ than in a spawned container. The GUI shows a code box when the prompt appears.
 |---|---|
 | `shared/acevo_args.py` | `server_launcher.json` → the two launch blobs. Copied into both images. |
 | `shared/acevo_log_filter.py` | Drops the messages channel's routine lines between the server and its Docker log. Copied into the server image. |
-| `images/acevo-server/` | The per-server image: Wine + the launch wrapper. No steamcmd. |
+| `images/acevo-server/` | AC EVO's per-server image: Wine + the launch wrapper. No steamcmd. |
+| `images/ac-server/` | Assetto Corsa's: AssettoServer + the launch wrapper. |
 | `manager/app/main.py` | `create_app()`: wires settings and services into the app. |
 | `manager/app/routes/` | HTTP routes, one module per page. Thin by design. |
 | `manager/app/services/` | What the routes call: instance lifecycle and validation, mod handling, player counts. |
@@ -117,10 +128,13 @@ than in a spawned container. The GUI shows a code box when the prompt appears.
 | `manager/app/services/history.py` | Records each running server's player count once a minute, for the History tab. |
 | `manager/app/services/schedule.py` | Restarts servers whose scheduled time has come, and warns in their log first. |
 | `manager/app/web.py` | Rendering, toasts, asset URLs. |
-| `manager/app/games/acevo.py` | The server's config, edit form, validation, content, ports and player-count probe. |
+| `manager/app/games/base.py` | What a game module provides, and the types they share. |
+| `manager/app/games/ac.py` | Assetto Corsa: config, edit form, validation, the files its server reads. |
+| `manager/app/games/ac_content.py` | Finds Assetto Corsa cars and tracks, in an install, a mod or a zip. |
+| `manager/app/games/acevo.py` | AC EVO: the server's config, edit form, validation, content, ports and player-count probe. |
 | `manager/app/games/acevo_log.py` | Rebuilds who is on an AC EVO server, and their laps, from its log. |
 | `manager/app/steam.py` | steamcmd provisioning, pty runner, Guard handling. |
-| `manager/app/mods.py` | The mod store: packages, uploads, hardened extraction. |
+| `manager/app/mods.py` | The mod stores: packages, uploads, hardened extraction. |
 | `manager/app/games/kspkg.py` | Reads car metadata out of a packfile. |
 | `manager/app/docker_ctl.py` | Container lifecycle, found by name. |
 | `manager/app/templates/`, `static/` | The GUI: Jinja templates, one stylesheet, small scripts. |
@@ -135,6 +149,8 @@ little client state there is (the car table filter, unsaved-changes flag, toasts
 Both are vendored under `static/vendor/`, so there is no build step and nothing is
 fetched from a CDN -- the GUI works on a LAN with no internet access.
 
+* Each game has its own settings page: `edit.html` holds the cards every server has
+  (Instance, Scheduled restart, Save) and includes the game's `EDIT_TEMPLATE`.
 * Actions (start, stop, save, upload...) post with htmx and swap only what changed;
   the result is a toast. Every form still works as a plain POST without JavaScript.
 * The server list polls one endpoint every 5 s for each card's status and player
@@ -206,6 +222,10 @@ raw value in the file, so an unknown value shows as the default it falls back to
 image: after changing either, rerun `./build.sh` and `docker compose up -d`. Existing servers pick it up on their next Restart: a
 rebuilt server image is one of `_stale`'s reasons, so each container is recreated,
 and its log cleared.
+
+An unchanged image keeps its id: `build.sh` sets `BUILDX_NO_DEFAULT_ATTESTATIONS`,
+since the record Docker otherwise attaches to each build changes the id every time, and
+that alone is a reason to recreate.
 
 ## Debug settings
 
@@ -395,7 +415,111 @@ Any `.json` the mod author shipped wins: a package that has one is never
 regenerated, only checked — and if the names it declares are not among the
 packfile's mechanical presets, that is flagged too.
 
+## Assetto Corsa
+
+Servers run [AssettoServer](https://github.com/compujuckel/AssettoServer), not Kunos'
+`acServer`. Steam app 302550 is installed only for its cars and tracks. What is said
+here about AssettoServer was checked against 0.0.54, in its source and by running it.
+
+### The version
+
+`images/ac-server/` is the published image, pinned to `0.0.54` (December 2023), with an
+entrypoint. It is what upstream's `latest` points to too; `0.0.55` exists only as
+pre-releases and by default requires Custom Shaders Patch 0.2.0. `AC_BASE_TAG` builds
+another. Its docs call qualifying and race experimental.
+
+### From one document to four files
+
+`assetto_corsa.json` is this manager's own format. `ac.config_files` writes what the
+server reads from it, on every save and start, and nothing reads that back:
+
+| File | Notes |
+|---|---|
+| `server_cfg.ini` | Kunos' format. Written with a byte order mark: without one the server reads it as ASCII. |
+| `entry_list.ini` | One `[CAR_n]` per slot, contiguous: reading stops at the first gap. |
+| `extra_cfg.yml` | AssettoServer's settings, as JSON, which is YAML too. `Extra` in the document is merged in below what the form sets; each entry of `Plugins` is a `---` document tagged with the plugin's configuration class. |
+| `cm_content/content.json` | The download links. |
+
+Things the server does that shaped this:
+
+* It refuses an admin password under 8 characters, and a name ending in `x:` and a
+  word, which it takes for a link to details hosted elsewhere.
+* A slot's number is one byte and 255 is the server, hence `MAX_SLOTS`.
+* It exits with status 0 when it refuses its configuration. The entrypoint makes that
+  1, or a server that failed to start would show as one that was stopped.
+* It reads `REVERSED_GRID_RACE_POSITIONS` and never uses it, so there is no field.
+* It needs `EnableServerDetails` for `content.json` to be used at all, so that is
+  always on.
+* When it starts it asks ip-api.com for its public address and country, and downloads
+  track locations from GitHub if it has none. Either failing is logged as an error and
+  does not stop it, unless tracks without a known location are not allowed.
+
+### The folders
+
+```
+data/instances/<id>/
+├── instance.json, assetto_corsa.json
+├── generated/          the manager's; swapped in whole on every save and start
+│   ├── cfg/                →  /config        read-only
+│   ├── content/            →  /data/content  read-only
+│   └── system/             →  /data/system   read-only
+└── server/             →  /data           the server's: logs, cache, plugins, admins.txt
+```
+
+The container sees nothing else: not the Steam library, which holds the login's sentry
+file, nor `instance.json`. It runs as `SERVER_UID`, group included: with the uid alone
+Docker leaves the group at 0. Content is copied, never linked, so a server cannot
+change the store.
+
+Only what a server opens is copied: `data.acd` per car, the layout's `models*.ini` and
+`surfaces.ini`, the game's own `surfaces.ini`, and with AI traffic on the layout's AI
+lines. Those go in the track's own `ai` folder, the only place the server looks. All of
+it is read at start and never again, so replacing the folder under a running server is
+safe. Its bind mounts keep the old one until the restart, which mounts by path again.
+
+`server/logs/` gets a file a day, kept 31 days by AssettoServer. The log size limit is
+Docker's and does not cover it.
+
+### Content
+
+`ac_content.scan` reads `content/cars/<id>` and `content/tracks/<id>`, the same in an
+install and in a stored mod. The folder name is the id a player's copy must have.
+Stock content wins over a mod with the same id.
+
+A dedicated server's install lacks what only the game shows, so anything missing is
+derived or left open: a name from the id, and no pit count means no check against it.
+Skin names of the stock cars come from `ac_stock_skins.json`, taken from
+[Assetto Server Manager](https://github.com/JustaPenguin/assetto-server-manager) (MIT,
+credited in the file). `ui_*.json` files in mods are often not valid JSON;
+`parse_info` picks the fields it needs out of those too.
+
+### The mod store
+
+`data/mods-ac/`, apart from AC EVO's because every `.json` in that one is read as a
+car. `install_zip` unpacks into a hidden folder and renames it, so a half-unpacked mod
+is never listed. `ac_content.plan_zip` finds the car and track folders at any depth and
+picks what is kept: the files above, the `ui_*.json` info, and each skin as an empty
+folder, for its name. The size limits are on what is kept, but an unsafe path refuses
+the zip wherever it is. An id can be in one package only, or the packages' names would
+decide which copy a server gets.
+
+### Download links
+
+`content.json` is the format Content Manager's own server settings write, and it reads
+the result from `/api/details` on the HTTP port, which is why that port has to be
+forwarded. An entry without a `url` must not be written: CM takes that for a file the
+server hosts itself and offers a download that fails. Links of a mod that is
+deselected stay in `assetto_corsa.json` and are only not written.
+
+### Not used, but there
+
+RCON (`RconPort`) and Kunos' UDP plugin protocol both can send chat, so a restart
+warning in game is possible for this game. Nothing uses them yet.
+
 ## Player count probe
+
+An Assetto Corsa server answers `GET /INFO` with a document whose `clients` is the
+count, so both games share `util/status.py`. The rest of this is about AC EVO.
 
 The AC EVO server's HTTP port (`HttpPort` in its config) answers `GET /` with a
 small status document,
@@ -552,7 +676,7 @@ a repeated restart is not, which is why the restart check does not work this way
 
 ### Telling the players
 
-The game has no interface for this. Its HTTP port answers one path with a player
+AC EVO has no interface for this. Its HTTP port answers one path with a player
 count and 404s everything else, there is no RCON and no console, `server_launcher.json`
 has no message field, and the chat messages in the binary
 (`MultiplayerChatMessage`, `AdminCommand`) travel from an authenticated client
@@ -704,9 +828,10 @@ upgrade, check the source address in the manager's access log again.
 
 ## No root in server containers
 
-The docker-wine base image adds `wineuser` to the `sudo` group with the password
-`wineuser`. Server containers are created with `USER_SUDO=no`, which takes it out
-of the group on each start. `_stale` recreates a container made without it.
+Assetto Corsa's containers run as `SERVER_UID` from the start. AC EVO's need more: the
+docker-wine base image adds `wineuser` to the `sudo` group with the password
+`wineuser`. They are created with `USER_SUDO=no`, which takes it out of the group on
+each start. `_stale` recreates a container made without it.
 
 `no-new-privileges` would also block other setuid programs, but cannot be used:
 under snap Docker with AppArmor (Docker 29.10, kernel 5.15), a container with it
@@ -884,6 +1009,8 @@ They run against:
 
 * `tests/fixtures/game/` -- a miniature dedicated-server install (a few cars and
   tracks, same file shapes as the real one);
+* `tests/fixtures/ac_game/` -- the same for the original game, whose install lacks
+  names, pit counts and skins;
 * `tests/fixtures/logs/` -- anonymized server logs for the Players list parser;
 * `FakeDocker` (`tests/fakes.py`) -- an in-memory daemon that fails loudly if any
   code path tries to reach a real one. Its log follows stay open while the container
