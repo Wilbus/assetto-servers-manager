@@ -207,7 +207,9 @@ def seed_history(services, instance) -> None:
     climb = now - 2 * 3600
     for minute, players in enumerate([1, 1, 2, 3, 4, 5, 5, 3]):
         services.history.record(climb + minute * 300, {instance.id: players})
-    services.history.record(now - 60, {instance.id: 2})
+    # A second ago: the graph ends just before now, and a minute ago is often in the
+    # step before the newest one.
+    services.history.record(now - 1, {instance.id: 2})
 
 
 def test_history_tab_graphs_the_player_count(signed_in, services, new_instance,
