@@ -13,6 +13,10 @@ cd "$(dirname "$0")"
 BASE_IMAGE="${BASE_IMAGE:-scottyhardy/docker-wine}"
 BASE_TAG="${BASE_TAG:-latest}"
 
+# Docker otherwise attaches a record of each build, which gives an unchanged image a
+# new id -- and the manager recreates a server, clearing its log, when that changes.
+export BUILDX_NO_DEFAULT_ATTESTATIONS=1
+
 if [ -n "${WINE_CONTEXT:-}" ]; then
     if [ ! -d "$WINE_CONTEXT" ]; then
         echo "ERROR: WINE_CONTEXT=$WINE_CONTEXT is not a directory" >&2
