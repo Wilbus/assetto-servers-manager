@@ -88,6 +88,17 @@ def test_statuses_are_keyed_by_container_name(settings) -> None:
     assert statuses.get("acevo-three", MISSING) is MISSING
 
 
+def test_statuses_asks_only_for_the_servers_containers(settings) -> None:
+    """The daemon spends CPU on every container it lists, so the host's others
+    are filtered out there rather than here."""
+    client = StubDockerClient([
+        {"Names": ["/acevo-one"], "State": "running", "Status": "Up 1 minute"},
+        {"Names": ["/my-acevo-one"], "State": "running", "Status": "Up 1 minute"},
+        {"Names": ["/zen_vaughan"], "State": "exited", "Status": "Exited (0) now"},
+    ])
+    assert set(_controller(settings, client).statuses()) == {"acevo-one"}
+
+
 def test_server_image_setting_is_used(settings, services, new_instance) -> None:
     """SERVER_IMAGE used to be read and then ignored."""
     from dataclasses import replace
