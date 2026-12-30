@@ -155,7 +155,8 @@ def test_every_field_is_saved_and_shown_back(signed_in, edit, services, server) 
 
     signed_in.mark_page()
     field(edit, "Options.Ai").check()
-    edit.get_by_test_id("traffic-more").locator("summary").click()
+    for part in ("traffic-density", "traffic-more"):
+        edit.get_by_test_id(part).locator("summary").click()
     for turn in (0, 1):
         # WeatherFX decides which of the two weather lists is there to use.
         for name, values in EDITS.items():
@@ -272,11 +273,11 @@ def test_choices_that_depend_on_a_switch(edit) -> None:
 
 
 def test_traffic_is_tuned_on_the_page(signed_in, edit, services, server) -> None:
-    per_player = field(edit, "Extra.AiParams.AiPerPlayerTargetCount")
+    speed = field(edit, "Extra.AiParams.MaxSpeedKph")
     width = field(edit, "Extra.AiParams.LaneWidthMeters")
-    expect(per_player).to_be_hidden()
+    expect(speed).to_be_hidden()
     field(edit, "Options.Ai").check()
-    expect(per_player).to_be_visible()
+    expect(speed).to_be_visible()
     expect(width).to_be_hidden()
     more = edit.get_by_test_id("traffic-more")
     more.locator("summary").click()
@@ -286,6 +287,43 @@ def test_traffic_is_tuned_on_the_page(signed_in, edit, services, server) -> None
     expect(width).to_be_visible()       # open, as something in it is set
     params = services.store.load_config(server)["Extra"]["AiParams"]
     assert (params["LaneWidthMeters"], params["PlayerRadiusMeters"]) == (5.61, 200)
+
+
+def test_a_preset_sets_the_density(signed_in, edit, services, server) -> None:
+    preset = edit.get_by_test_id("traffic-preset")
+    gap = field(edit, "Extra.AiParams.MaxAiSafetyDistanceMeters")
+    few = edit.get_by_test_id("few-traffic-slots")
+    expect(preset).to_be_hidden()
+    field(edit, "Options.Ai").check()
+    expect(preset).to_have_value("default")
+    expect(gap).to_be_hidden()
+    preset.select_option(label="Heavy")
+    expect(gap).to_have_value("28")
+    expect(preset).to_have_value("heavy")
+    # my_car's three slots are all that traffic has.
+    expect(few).to_contain_text("asks for 104 cars around each player, but traffic has 3")
+    field(edit, "slots.abarth500").fill("104")
+    field(edit, "ai.abarth500").select_option("fixed")
+    expect(few).to_be_hidden()
+    field(edit, "slots.abarth500").fill("4")
+    save(signed_in)
+    params = services.store.load_config(server)["Extra"]["AiParams"]
+    assert params == {**ac.DEFAULTS["Extra"]["AiParams"], **ac.TRAFFIC_PRESETS[-1][2]}
+
+    expect(preset).to_have_value("heavy")
+    expect(gap).to_be_hidden()
+    preset.select_option(label="Custom")                # shows what there is to set
+    gap.fill("40")
+    expect(preset).to_have_value("custom")
+    gap.fill("28")
+    expect(preset).to_have_value("heavy")
+    gap.fill("")
+    expect(preset).to_have_value("custom")
+    preset.select_option(label="Light")
+    expect(gap).to_have_value("66")
+    save(signed_in)
+    edit.reload()
+    expect(preset).to_have_value("light")
 
 
 def test_a_number_out_of_range_is_never_refused_in_silence(edit) -> None:

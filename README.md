@@ -81,11 +81,15 @@ ten slots of one car and a random admin password. Its settings page has:
   [server options](https://github.com/ac-custom-shaders-patch/acc-extension-config/wiki/Misc-%E2%80%93-Server-extra-options),
   such as teleport points or a pit speed limit.
 * **AI traffic**, on tracks that have an AI line. Pick which cars drive as traffic in
-  the Cars table, and give them plenty of slots: that decides how busy the road gets
-  more than any other setting. Then set how many cars there are, their speed and the
-  gaps between them. If the track came with an `extra_cfg.yml`, copy its `AiParams`:
-  each field shows the name it has there, with the rest under *Fine-tuning*. After you
-  change the lane width or two-way traffic, the next start can take a minute longer.
+  the Cars table, then a **Density**: *Light*, *Medium* or *Heavy*. A player never sees
+  more traffic cars than traffic has slots, so give it 52 slots for *Light* and 104 for
+  the other two; with fewer, the page says so. To set the number of cars and the gaps
+  yourself, open *Density settings, one by one*. If the track came with an
+  `extra_cfg.yml`, copy its `AiParams`: each field shows the name it has there.
+
+  With *Two-way traffic* on but nobody coming the other way, raise the *Lane width*
+  under *Fine-tuning*: 5.61 works on the Houston and Beltway 8 tracks. After you change
+  either, the next start can take a minute longer.
 
 The stock cars and tracks come from **Steam → Install**. Without them, a server can
 still run on mods.

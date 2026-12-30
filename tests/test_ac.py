@@ -429,6 +429,19 @@ def test_traffic_settings_added_by_hand_are_the_ones_on_the_page() -> None:
     assert broken["Extra"]["AiParams"]["MaxSpeedKph"] == 90
 
 
+def test_presets_set_all_of_the_density_and_nothing_else() -> None:
+    density = {field.path.split(".")[-1] for field in ac.FIELDS
+               if field.section == "TrafficDensity"}
+    for key, _label, values in ac.TRAFFIC_PRESETS:
+        assert set(values) == density, key
+        cfg = config(Extra={"AiParams": {**values, "LaneWidthMeters": 5.61}})
+        assert ac.traffic_preset(cfg) == key
+        assert errors(cfg) == []
+    assert ac.traffic_preset(config()) == ac.traffic_preset(config(Extra={})) == "default"
+    assert ac.traffic_preset(
+        config(Extra={"AiParams": {**values, "MaxAiSafetyDistanceMeters": 29}})) == "custom"
+
+
 CAR_LINK = {"Url": "https://example.com/car.zip", "Version": "1.2"}
 TRACK_LINK = {"Url": "https://example.com/track.zip", "Version": ""}
 

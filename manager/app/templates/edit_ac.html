@@ -243,11 +243,35 @@
 {% call card("AI traffic", "traffic", section="Traffic") %}
   <div class="form-grid">
     {{ one("Options.Ai") }}
+    {# Not a setting: it fills in the ones under Density, and shows what they come to.
+       It needs JavaScript, so without it stays hidden. #}
+    <div class="field" x-show="traffic" style="display: none">
+      <label for="traffic-preset">Density</label>
+      <select id="traffic-preset" data-testid="traffic-preset" x-ref="preset"
+              data-presets='{{ traffic_presets|tojson }}' @input.stop @change.stop="pickPreset()">
+        {% for key, label, _values in traffic_presets %}
+          <option value="{{ key }}" {% if key == traffic_preset %}selected{% endif %}>
+            {{- label }}</option>
+        {% endfor %}
+        <option value="custom" {% if traffic_preset == "custom" %}selected{% endif %}>Custom</option>
+      </select>
+      <p class="hint">How many cars there are and how close together.</p>
+    </div>
     {{ traffic("Traffic") }}
   </div>
+  <p class="hint hint-warn" x-show="traffic && trafficWanted > trafficSlots"
+     data-testid="few-traffic-slots" style="display: none">
+    This asks for <span x-text="trafficWanted"></span> cars around each player, but
+    traffic has <span x-text="trafficSlots"></span> slots in the Cars table. A player
+    never sees more cars than that.</p>
   <p class="hint" x-show="traffic">A track made for traffic often comes with an
     <em>extra_cfg.yml</em>. The names in grey are the ones under <em>AiParams</em> in
     it.</p>
+  <details class="more" x-show="traffic" data-testid="traffic-density" x-ref="density"
+           {% if traffic_preset == "custom" %}open{% endif %}>
+    <summary>Density settings, one by one</summary>
+    <div class="form-grid">{{ traffic("TrafficDensity") }}</div>
+  </details>
   <details class="more" x-show="traffic" data-testid="traffic-more"
            {% if traffic_tuned %}open{% endif %}>
     <summary>Fine-tuning</summary>
