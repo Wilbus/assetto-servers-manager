@@ -185,14 +185,21 @@ class DockerController:
         )
 
     def statuses(self) -> dict[str, Status]:
-        """Status of every container on the daemon, keyed by container name.
+        """Status of every server's container, keyed by container name.
 
         One list call however many instances there are -- the instance page polls
         this, so a per-instance inspect would multiply by tabs and by servers.
         Callers look their instance up with container_name(); absent means MISSING.
+
+        The daemon does the filtering by name. Without it, it works out a row for
+        every container on the host, which takes seconds of CPU when there are
+        hundreds of stopped ones, and this runs every few seconds.
         """
+        # A regular expression, matched against the name with its leading slash.
+        ours = f"^/{re.escape(self.settings.container_prefix)}-"
         try:
-            containers = self.client.containers.list(all=True, sparse=True)
+            containers = self.client.containers.list(
+                all=True, sparse=True, filters={"name": ours})
         except DAEMON_ERRORS as exc:
             raise DockerError(str(exc)) from exc
         found: dict[str, Status] = {}

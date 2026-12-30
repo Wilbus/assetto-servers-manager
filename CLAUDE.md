@@ -75,7 +75,10 @@ other game has [its own section](#assetto-corsa).
 directory under `data/instances/<id>/`. Nothing caches which servers are running —
 that is queried from the daemon by container name (`acevo-<id>`). Restarting or
 crashing the manager therefore does not disturb running servers, and the UI picks
-them straight back up. The one thing recorded rather than asked for is each
+them straight back up. The list call behind this (`DockerController.statuses`) filters
+by name in the daemon: with 600 stopped containers on the host, listing them all took
+8 s of CPU in containerd and dockerd, every 5 s, against 0.05 s for the servers' own.
+The one thing recorded rather than asked for is each
 server's player-count history, since nothing else remembers yesterday's count (see
 [Player count history](#player-count-history)).
 

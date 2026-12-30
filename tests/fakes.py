@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import email.message
 import json
+import re
 import struct
 import threading
 import urllib.error
@@ -200,7 +201,10 @@ class StubDockerClient:
 
     def list(self, all=False, sparse=False, filters=None):
         assert all and sparse, "statuses() must be one cheap list call"
-        return [SimpleNamespace(attrs=row) for row in self.rows]
+        # As the daemon does: a regular expression, searched for in the full name.
+        assert filters and "name" in filters, "unfiltered, the daemon lists the host"
+        return [SimpleNamespace(attrs=row) for row in self.rows
+                if any(re.search(filters["name"], name) for name in row["Names"])]
 
     def get(self, name):
         raise NotFound(name)
