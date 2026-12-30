@@ -19,6 +19,17 @@ done
 # The server downloads its list of track locations to this path, whatever -c says.
 mkdir -p cfg
 
+# The server keeps the lanes it has worked out in cache/, under a name made from the
+# track's files alone. These settings are in there too, so without this a change of one
+# would not reach the traffic. The manager writes each on a line of its own.
+lanes=$(grep -oE '"(LaneWidthMeters|TwoWayTraffic|SmoothCamber)": *[^,]*' \
+    "$CONFIG_DIR/extra_cfg.yml" | sort || true)
+if [ "$lanes" != "$(cat cache/made-with 2>/dev/null || true)" ]; then
+    rm -rf cache
+    mkdir cache
+    echo "$lanes" > cache/made-with
+fi
+
 server_pid=""
 reader_pid=""
 

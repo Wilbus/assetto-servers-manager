@@ -165,6 +165,9 @@ fetched from a CDN -- the GUI works on a LAN with no internet access.
 * Logs and steamcmd output stream over server-sent events.
 * Steam avatars in the Players list come from the manager, not straight from Steam
   (see [Avatars](#avatars)), so the browser still needs nothing from the internet.
+* A browser refuses a form with a number out of range, and says nothing when that field
+  is hidden (in a collapsed card, behind a switch). `app.js` listens for `invalid`: it
+  opens the field's `<details>`, or shows a toast.
 * Static URLs carry a content hash (`app.css?v=...`) and are cached for good;
   pages themselves are `no-store`.
 
@@ -465,6 +468,25 @@ Things the server does that shaped this:
 * When it starts it asks ip-api.com for its public address and country, and downloads
   track locations from GitHub if it has none. Either failing is logged as an error and
   does not stop it, unless tracks without a known location are not allowed.
+
+### AI traffic
+
+The page's fields are stored in `Extra.AiParams` under AssettoServer's own names, so one
+that was set by hand before it was on the page shows up there, and keys the page does
+not have survive a save. `MaxPlayerCount` alone is kept elsewhere
+(`Options.AiMaxPlayers`). The server checks `AiParams` with traffic off too, so
+`_ai_params_errors` does as well. It stops on a lane width under 2.1 m
+(`LANE_WIDTH_MIN`) only when it works out the lanes.
+
+It keeps those lanes in `server/cache/`, in a file named after a hash of the track's AI
+files alone. What is in it also depends on `LaneWidthMeters`, `TwoWayTraffic` and
+`SmoothCamber`: on the Beltway 8 track, 3 m and 5.61 m gave different contents under the
+same name. So the entrypoint notes these three in `cache/made-with`, and empties the
+folder when they differ. It is done there, not by the manager, because only a start
+knows which config that run reads (a save can land while the lanes are being worked
+out), and because the folder is the server's, which could put a link in it. The
+entrypoint finds them with `grep`, relying on `_extra_cfg` writing one key per line;
+`tests/test_ac_entrypoint.py` runs the two together.
 
 ### The folders
 

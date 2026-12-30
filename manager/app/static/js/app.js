@@ -44,6 +44,19 @@
     showToast({ kind: 'error', message: 'Could not reach the manager.' });
   });
 
+  // The browser refuses a form with a number out of range and points at the field.
+  // When that is out of sight it does nothing at all, so bring it in sight, or say
+  // what is wrong.
+  document.addEventListener('invalid', function (event) {
+    const input = event.target;
+    const details = input.closest('details');
+    if (details) details.open = true;
+    if (input.checkVisibility()) return;
+    const label = input.labels[0] ? input.labels[0].firstChild.textContent.trim()
+      : input.getAttribute('aria-label') || input.name;
+    showToast({ kind: 'error', message: label + ': ' + input.validationMessage });
+  }, true);
+
   // -- confirmation ---------------------------------------------------------
   //
   // hx-confirm opens a styled dialog instead of window.confirm. The question is
