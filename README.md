@@ -81,7 +81,15 @@ ten slots of one car and a random admin password. Its settings page has:
   [server options](https://github.com/ac-custom-shaders-patch/acc-extension-config/wiki/Misc-%E2%80%93-Server-extra-options),
   such as teleport points or a pit speed limit.
 * **AI traffic**, on tracks that have an AI line. Pick which cars drive as traffic in
-  the Cars table.
+  the Cars table, then a **Density**: *Light*, *Medium* or *Heavy*. A player never sees
+  more traffic cars than traffic has slots, so give it 52 slots for *Light* and 104 for
+  the other two; with fewer, the page says so. To set the number of cars and the gaps
+  yourself, open *Density settings, one by one*. If the track came with an
+  `extra_cfg.yml`, copy its `AiParams`: each field shows the name it has there.
+
+  With *Two-way traffic* on but nobody coming the other way, raise the *Lane width*
+  under *Fine-tuning*: 5.61 works on the Houston and Beltway 8 tracks. After you change
+  either, the next start can take a minute longer.
 
 The stock cars and tracks come from **Steam → Install**. Without them, a server can
 still run on mods.
@@ -99,7 +107,8 @@ Plugins and settings the page does not have can be added by hand, in the server'
 ```
 
 `Extra` takes what AssettoServer documents for `extra_cfg.yml`, and `Plugins` each
-plugin's own settings. Plugins that do not come with AssettoServer go in
+plugin's own settings. The `AiParams` in it are the AI traffic settings from the page;
+add any others there. Plugins that do not come with AssettoServer go in
 `data/instances/<id>/server/plugins/`.
 
 ## Assetto Corsa mods

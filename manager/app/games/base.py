@@ -62,8 +62,8 @@ class Field:
     section: str
     options: list[tuple[str, str]] | None = None
     help: str = ""
-    minimum: int | None = None
-    maximum: int | None = None
+    minimum: float | None = None
+    maximum: float | None = None
     hx: dict[str, str] | None = None  # extra attributes for reactive fields
     default: str | None = None        # shown when the config has no value yet
     recommended: tuple[str, ...] = () # any other value of a select shows `warning`

@@ -58,6 +58,7 @@ LOG_HINT = ("AssettoServer logs joins, laps, chat and collisions. It also keeps 
 ADMIN_PASSWORD_MIN = 8
 MAX_SLOTS = 254
 LEGAL_TYRES_MAX = 255       # bytes: their length is sent as one
+LANE_WIDTH_MIN = 2.1        # metres: it stops while it looks for the lanes
 
 # Custom Shaders Patch, by build number. Below the first it does not know the
 # options that go in the track's name; below the second, a welcome message longer
@@ -117,6 +118,8 @@ AI_MODES = [
     ("auto", "Traffic until a player takes it"),
     ("fixed", "Traffic only"),
 ]
+
+AI = "Extra.AiParams"       # where AssettoServer's own traffic settings are kept
 
 FIELDS: list[Field] = [
     Field("Server.Name", "Server name", "text", "Server"),
@@ -237,6 +240,84 @@ FIELDS: list[Field] = [
     Field("Options.AiMaxPlayers", "Most players at once", "int", "Traffic",
           minimum=0, maximum=MAX_SLOTS,
           help="Keeps slots free for traffic. 0 is no limit."),
+    # From here on under AssettoServer's own names, where they could always be set by
+    # hand: one that was shows up on the page.
+    Field(f"{AI}.MaxSpeedKph", "Top speed (km/h)", "number", "Traffic",
+          minimum=1, maximum=500),
+    Field(f"{AI}.TwoWayTraffic", "Two-way traffic", "bool", "Traffic",
+          help="Traffic also comes the other way. If none does, raise the lane width "
+               "under Fine-tuning."),
+
+    # What a preset sets, all of it: see TRAFFIC_PRESETS.
+    Field(f"{AI}.AiPerPlayerTargetCount", "Traffic cars per player", "int",
+          "TrafficDensity", minimum=0, maximum=1000,
+          help="Never more than the slots traffic has."),
+    Field(f"{AI}.MaxAiTargetCount", "Traffic cars in total", "int", "TrafficDensity",
+          minimum=0, maximum=5000, help="The most there are for all players together."),
+    Field(f"{AI}.MinAiSafetyDistanceMeters", "Smallest gap between cars (m)", "int",
+          "TrafficDensity", minimum=0, maximum=1000,
+          help="Smaller gaps make denser traffic. Under about 12 m, cars may brake "
+               "as soon as they appear."),
+    Field(f"{AI}.MaxAiSafetyDistanceMeters", "Largest gap between cars (m)", "int",
+          "TrafficDensity", minimum=0, maximum=1000),
+    Field(f"{AI}.AiBehaviorUpdateIntervalHz", "Add cars (times a second)", "int",
+          "TrafficDensity", minimum=1, maximum=100,
+          help="At most one car per player each time, so more often fills the road "
+               "sooner."),
+    Field(f"{AI}.MinSpawnDistancePoints", "New cars appear from (points ahead)", "int",
+          "TrafficDensity", minimum=0, maximum=100_000,
+          help="In points of the track's AI line, from the player on."),
+    Field(f"{AI}.MaxSpawnDistancePoints", "New cars appear up to (points ahead)", "int",
+          "TrafficDensity", minimum=0, maximum=100_000),
+    Field(f"{AI}.SpawnSafetyDistanceToPlayerMeters", "No new cars nearer than (m)",
+          "number", "TrafficDensity", minimum=0, maximum=10_000, help="To any player."),
+    Field(f"{AI}.PlayerRadiusMeters", "Cars stay within (m)", "number",
+          "TrafficDensity", minimum=0, maximum=10_000,
+          help="Of a player. Those farther from everyone are taken off the road."),
+    Field(f"{AI}.PlayerPositionOffsetMeters", "Shift that area ahead by (m)", "number",
+          "TrafficDensity", minimum=0, maximum=10_000,
+          help="In the direction a player drives, so cars behind go sooner."),
+
+    Field(f"{AI}.LaneWidthMeters", "Lane width (m)", "number", "TrafficMore",
+          minimum=LANE_WIDTH_MIN, maximum=20,
+          help="How far to the side of a lane the next one is looked for, give or take "
+               "2 m."),
+    Field(f"{AI}.SplineHeightOffsetMeters", "Raise cars by (m)", "number",
+          "TrafficMore", minimum=-10, maximum=10,
+          help="For a track where they sink into the road."),
+    Field(f"{AI}.MaxPlayerDistanceToAiSplineMeters", "Players off the AI line by (m)",
+          "number", "TrafficMore", minimum=0, maximum=10_000,
+          help="Farther from it, as in the pits, no traffic appears for them."),
+    Field(f"{AI}.MaxSpeedVariationPercent", "Speed variation (0 to 1)", "number",
+          "TrafficMore", minimum=0, maximum=1,
+          help="0.15 spreads speeds over 15% of the top speed, half of it above."),
+    Field(f"{AI}.RightLaneOffsetKph", "Right lanes, faster by (km/h)", "number",
+          "TrafficMore", minimum=-500, maximum=500, help="Below 0 is slower."),
+]
+
+# How busy traffic is, ready-made: (key, label, every TrafficDensity field). Nothing
+# stores which one was picked; a config has one when it has its values. What depends on
+# the track or is a matter of taste (lanes, speeds) is in none. CLAUDE.md has what these
+# come to on the road.
+_NEARBY = {"AiBehaviorUpdateIntervalHz": 6, "MinSpawnDistancePoints": 185,
+           "MaxSpawnDistancePoints": 475, "SpawnSafetyDistanceToPlayerMeters": 260,
+           "PlayerRadiusMeters": 490, "PlayerPositionOffsetMeters": 160}
+TRAFFIC_PRESETS: list[tuple[str, str, dict[str, int]]] = [
+    ("default", "AssettoServer's default (very light)", {
+        "AiPerPlayerTargetCount": 10, "MaxAiTargetCount": 300,
+        "MinAiSafetyDistanceMeters": 20, "MaxAiSafetyDistanceMeters": 70,
+        "AiBehaviorUpdateIntervalHz": 2, "MinSpawnDistancePoints": 100,
+        "MaxSpawnDistancePoints": 400, "SpawnSafetyDistanceToPlayerMeters": 150,
+        "PlayerRadiusMeters": 200, "PlayerPositionOffsetMeters": 100}),
+    ("light", "Light", {
+        "AiPerPlayerTargetCount": 52, "MaxAiTargetCount": 156,
+        "MinAiSafetyDistanceMeters": 32, "MaxAiSafetyDistanceMeters": 66, **_NEARBY}),
+    ("medium", "Medium", {
+        "AiPerPlayerTargetCount": 104, "MaxAiTargetCount": 312,
+        "MinAiSafetyDistanceMeters": 18, "MaxAiSafetyDistanceMeters": 36, **_NEARBY}),
+    ("heavy", "Heavy", {
+        "AiPerPlayerTargetCount": 104, "MaxAiTargetCount": 312,
+        "MinAiSafetyDistanceMeters": 14, "MaxAiSafetyDistanceMeters": 28, **_NEARBY}),
 ]
 
 # A car's own columns in the Cars table: (key, label, lowest, highest).
@@ -299,9 +380,14 @@ def default_config() -> dict:
         # Links to mods for players, kept per id: {"Tracks": {id: {Url, Version}},
         # "Cars": ...}.
         "Downloads": {"Tracks": {}, "Cars": {}},
-        # Written by hand, not by the form: more keys for extra_cfg.yml, and a
-        # configuration per plugin ({"RandomWeatherConfiguration": {...}}).
-        "Extra": {},
+        # More keys for extra_cfg.yml, and a configuration per plugin
+        # ({"RandomWeatherConfiguration": {...}}). Written by hand, but for these,
+        # which are on the form and start at AssettoServer's defaults.
+        "Extra": {"AiParams": {
+            **TRAFFIC_PRESETS[0][2], "MaxSpeedKph": 80, "TwoWayTraffic": False,
+            "LaneWidthMeters": 3, "SplineHeightOffsetMeters": 0,
+            "MaxPlayerDistanceToAiSplineMeters": 7, "MaxSpeedVariationPercent": 0.15,
+            "RightLaneOffsetKph": 10}},
         "Plugins": {},
     }
 
@@ -324,6 +410,8 @@ def apply_form(cfg: dict, form: dict[str, list[str]]) -> dict:
     if "ac_present" not in form:
         return cfg      # nothing of this game's form: every checkbox would read off
 
+    extra = cfg.setdefault("Extra", {})
+    extra["AiParams"] = _object(extra.get("AiParams"))
     for field in FIELDS:
         raw = first(field.path)
         if field.kind == "bool":
@@ -415,6 +503,13 @@ def _steam_ids(raw) -> list[str]:
     list. validate() says when one is not a Steam ID."""
     parts = raw if isinstance(raw, list) else re.split(r"[\s,;]+", str(raw or ""))
     return list(dict.fromkeys(str(part) for part in parts if part))
+
+
+def traffic_preset(cfg: dict) -> str:
+    """The preset whose values a config has, or "custom"."""
+    return next((key for key, _label, values in TRAFFIC_PRESETS
+                 if all(value(cfg, f"{AI}.{name}") == one
+                        for name, one in values.items())), "custom")
 
 
 def _weathers(cfg: dict) -> list[str]:
@@ -525,7 +620,8 @@ def validate(cfg: dict, game_dir: Path | None,
     layout, track_errors = _track_errors(cfg, content)
     return (errors + _csp_errors(cfg) + track_errors
             + _car_errors(cfg, content, layout) + _reserved_errors(cfg)
-            + _traffic_errors(cfg, layout) + _link_errors(cfg))
+            + _traffic_errors(cfg, layout) + _ai_params_errors(cfg)
+            + _link_errors(cfg))
 
 
 def _shape_errors(cfg: dict) -> list[str]:
@@ -592,12 +688,13 @@ def _field_errors(cfg: dict) -> list[str]:
     """Every number is one and within its limits, and every choice is on its list.
     The form's own limits only bind a browser."""
     errors = []
-    checks = [(field.label, value(cfg, field.path), field.minimum, field.maximum)
+    checks = [(field.label, value(cfg, field.path), field.minimum, field.maximum,
+               field.kind == "int")
               for field in FIELDS if field.kind in ("int", "number")]
-    checks += [(f"{label.title()} of {car_id}", entry.get(key, 0), low, high)
+    checks += [(f"{label.title()} of {car_id}", entry.get(key, 0), low, high, True)
                for car_id, entry in cfg.get("Cars", {}).items()
                for key, label, low, high in CAR_NUMBERS]
-    for label, raw, low, high in checks:
+    for label, raw, low, high, whole in checks:
         try:
             number = float(raw)
         except (TypeError, ValueError, OverflowError):
@@ -606,6 +703,8 @@ def _field_errors(cfg: dict) -> list[str]:
             errors.append(f"{label} must be a number")
         elif not low <= number <= high:
             errors.append(f"{label} must be between {low} and {high}")
+        elif whole and not number.is_integer():
+            errors.append(f"{label} must be a whole number")
 
     for field in FIELDS:
         if field.kind == "select" and value(cfg, field.path) not in dict(field.options):
@@ -723,6 +822,23 @@ def _traffic_errors(cfg: dict, layout: Layout | None) -> list[str]:
         errors.append("AI traffic is on, but no car is marked for it")
     if modes == {"fixed"}:
         errors.append("Every slot is for traffic only, so nobody could join")
+    return errors
+
+
+def _ai_params_errors(cfg: dict) -> list[str]:
+    """The server refuses the first two even when there is no traffic."""
+    errors = []
+
+    def get(name: str) -> int:
+        return _int(value(cfg, f"{AI}.{name}"))
+
+    if get("MinAiSafetyDistanceMeters") > get("MaxAiSafetyDistanceMeters"):
+        errors.append("The smallest gap between traffic cars must not be more than the "
+                      "largest")
+    if get("MinSpawnDistancePoints") > get("MaxSpawnDistancePoints"):
+        errors.append("New traffic cars appear from must not be more than up to")
+    if get("MaxSpeedKph") + get("RightLaneOffsetKph") <= 0:
+        errors.append("Traffic in right lanes would have no speed left")
     return errors
 
 
@@ -913,7 +1029,7 @@ def _extra_cfg(cfg: dict) -> str:
         "ServerDescription": str(value(cfg, "Server.Description")),
         "EnableWeatherFx": bool(value(cfg, "Event.WeatherFx")),
         "EnableAi": bool(value(cfg, "Options.Ai")),
-        "AiParams": {**_object(extra.get("AiParams")),
+        "AiParams": {**DEFAULTS["Extra"]["AiParams"], **_object(extra.get("AiParams")),
                      "MaxPlayerCount": _int(value(cfg, "Options.AiMaxPlayers"))},
         "IgnoreConfigurationErrors": {
             **_object(extra.get("IgnoreConfigurationErrors")),
@@ -1080,6 +1196,10 @@ def edit_context(cfg: dict, content: dict) -> dict:
              [str(one) for one in picked] if isinstance(picked, list) else [])
             for name, (_main, choices) in MORE_WEATHER.items()
             for picked in [value(cfg, f"Event.{name}")]],
+        "traffic_presets": TRAFFIC_PRESETS,
+        "traffic_preset": traffic_preset(cfg),
+        "traffic_tuned": any(value(cfg, one.path) != get_path(DEFAULTS, one.path)
+                             for one in FIELDS if one.section == "TrafficMore"),
         "tracks": content["tracks"],
         "layout_label": layout_label,
         "track": value(cfg, "Event.Track"),

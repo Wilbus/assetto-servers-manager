@@ -368,7 +368,17 @@ def test_traffic_marks_the_slots_it_may_drive(mods) -> None:
     assert "AI=auto\n" in written["entry_list.ini"]
     assert "AI=fixed\n" in written["entry_list.ini"]
     extra = json.loads(written["extra_cfg.yml"])
-    assert extra["EnableAi"] is True and extra["AiParams"] == {"MaxPlayerCount": 2}
+    assert extra["EnableAi"] is True
+    # AssettoServer 0.0.54's own defaults, by its own names.
+    assert extra["AiParams"] == {
+        "MaxPlayerCount": 2, "AiPerPlayerTargetCount": 10, "MaxAiTargetCount": 300,
+        "MaxSpeedKph": 80, "MinAiSafetyDistanceMeters": 20,
+        "MaxAiSafetyDistanceMeters": 70, "TwoWayTraffic": False,
+        "AiBehaviorUpdateIntervalHz": 2, "MinSpawnDistancePoints": 100,
+        "MaxSpawnDistancePoints": 400, "SpawnSafetyDistanceToPlayerMeters": 150,
+        "PlayerRadiusMeters": 200, "PlayerPositionOffsetMeters": 100,
+        "MaxPlayerDistanceToAiSplineMeters": 7, "MaxSpeedVariationPercent": 0.15,
+        "RightLaneOffsetKph": 10, "LaneWidthMeters": 3, "SplineHeightOffsetMeters": 0}
     cfg["Options"]["Ai"] = False
     assert "AI=" not in files(cfg, mods)["entry_list.ini"]
 
@@ -383,7 +393,8 @@ def test_a_line_break_cannot_add_settings_of_its_own() -> None:
 def test_settings_added_by_hand_are_kept_but_do_not_win_over_the_form() -> None:
     cfg = config(
         Server={"Description": 'Two lines\nand a "quote"'},
-        Extra={"MaxPing": 300, "EnableAi": True, "AiParams": {"MaxSpeedKph": 90},
+        Extra={"MaxPing": 300, "EnableAi": True,
+               "AiParams": {"MaxSpeedKph": 90, "HideAiCars": True},
                "IgnoreConfigurationErrors": {"UnsafeAdminWhitelist": True}},
         Plugins={"RandomWeatherConfiguration": {"MinWeatherDurationMinutes": 5}})
     first, _, plugin = files(cfg)["extra_cfg.yml"].partition("---\n")
@@ -391,12 +402,44 @@ def test_settings_added_by_hand_are_kept_but_do_not_win_over_the_form() -> None:
         "MaxPing": 300, "EnableAi": False, "UseSteamAuth": False,
         "EnableServerDetails": True, "EnableWeatherFx": False,
         "ServerDescription": 'Two lines\nand a "quote"',
-        "AiParams": {"MaxSpeedKph": 90, "MaxPlayerCount": 0},
+        "AiParams": {**ac.DEFAULTS["Extra"]["AiParams"], "MaxSpeedKph": 90,
+                     "HideAiCars": True, "MaxPlayerCount": 0},
         "IgnoreConfigurationErrors": {
             "UnsafeAdminWhitelist": True, "MissingCarChecksums": False,
             "MissingTrackParams": True}}
     assert plugin.startswith("!RandomWeatherConfiguration\n{")
-    assert cfg["Extra"]["AiParams"] == {"MaxSpeedKph": 90}      # the config is not
+    # The config itself is left alone.
+    assert cfg["Extra"]["AiParams"] == {"MaxSpeedKph": 90, "HideAiCars": True}
+
+
+def test_traffic_settings_added_by_hand_are_the_ones_on_the_page() -> None:
+    """The page's fields have AssettoServer's own names and place in the config, so
+    saving it keeps what was there, and what it does not know."""
+    cfg = config(Extra={"AiParams": {"MaxSpeedKph": 90, "HideAiCars": True}})
+    assert ac.value(cfg, "Extra.AiParams.MaxSpeedKph") == 90
+    assert ac.value(cfg, "Extra.AiParams.LaneWidthMeters") == 3
+    form = {name: [str(raw)] for name, raw in ac_form(
+        **{"Extra.AiParams.MaxSpeedKph": 90,
+           "Extra.AiParams.MaxSpeedVariationPercent": 0.16}).items()}
+    params = ac.apply_form(cfg, form)["Extra"]["AiParams"]
+    assert params == {**ac.DEFAULTS["Extra"]["AiParams"], "MaxSpeedKph": 90,
+                      "MaxSpeedVariationPercent": 0.16, "HideAiCars": True}
+    # One that is not even an object is reported, and saving the page repairs it.
+    broken = ac.apply_form(config(Extra={"AiParams": 5}), form)
+    assert broken["Extra"]["AiParams"]["MaxSpeedKph"] == 90
+
+
+def test_presets_set_all_of_the_density_and_nothing_else() -> None:
+    density = {field.path.split(".")[-1] for field in ac.FIELDS
+               if field.section == "TrafficDensity"}
+    for key, _label, values in ac.TRAFFIC_PRESETS:
+        assert set(values) == density, key
+        cfg = config(Extra={"AiParams": {**values, "LaneWidthMeters": 5.61}})
+        assert ac.traffic_preset(cfg) == key
+        assert errors(cfg) == []
+    assert ac.traffic_preset(config()) == ac.traffic_preset(config(Extra={})) == "default"
+    assert ac.traffic_preset(
+        config(Extra={"AiParams": {**values, "MaxAiSafetyDistanceMeters": 29}})) == "custom"
 
 
 CAR_LINK = {"Url": "https://example.com/car.zip", "Version": "1.2"}
@@ -543,6 +586,19 @@ def test_a_new_server_is_ready_to_start() -> None:
       "Cars": {"abarth500": {"Slots": 1, "Reserved": [AVA], "Ai": "fixed"}}},
      "are for traffic only"),
     ({"Extra": {"AiParams": 5}}, "Extra.AiParams in assetto_corsa.json"),
+    # Without traffic too: the server checks these all the same.
+    ({"Extra": {"AiParams": {"MinAiSafetyDistanceMeters": 71}}},
+     "The smallest gap between traffic cars must not be more than the largest"),
+    ({"Extra": {"AiParams": {"MaxSpawnDistancePoints": 99}}},
+     "New traffic cars appear from must not be more than up to"),
+    ({"Extra": {"AiParams": {"AiBehaviorUpdateIntervalHz": 0}}},
+     "Add cars (times a second) must be between 1 and 100"),
+    ({"Extra": {"AiParams": {"LaneWidthMeters": 2}}},
+     "Lane width (m) must be between 2.1 and 20"),
+    ({"Extra": {"AiParams": {"MaxAiTargetCount": 10.5}}},
+     "Traffic cars in total must be a whole number"),
+    ({"Extra": {"AiParams": {"MaxSpeedKph": 50, "RightLaneOffsetKph": -50}}},
+     "Traffic in right lanes would have no speed left"),
     ({"Cars": {"abarth500": 3}}, "'abarth500' under Cars"),
 ])
 def test_what_would_not_run_is_refused(sections: dict, reason: str) -> None:

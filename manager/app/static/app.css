@@ -535,7 +535,7 @@ td input[type="number"] { width: 6.5rem; padding: 0.3rem 0.45rem; }
 .downloads input { width: 100%; min-width: 9rem; }
 .downloads td:nth-child(2) { width: 50%; min-width: 16rem; }
 .car-name { font-weight: 550; }
-.car-id { display: block; color: var(--muted); font-family: var(--mono); font-size: 0.78rem; }
+.car-id, .key { display: block; color: var(--muted); font-family: var(--mono); font-size: 0.78rem; }
 
 .toolbar {
   display: flex;

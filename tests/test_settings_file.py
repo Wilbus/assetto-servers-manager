@@ -166,6 +166,7 @@ def test_no_file_is_said_so(client) -> None:
     ("log_max_mb", 1, "Log size limit must be between"),
     ("config", None, "damaged: config is not"),
     ("config.Cars", [], "damaged: config.Cars is not"),
+    ("config.Extra.AiParams", 5, "damaged: config.Extra.AiParams is not"),
     ("config.Event.Track", 5, "damaged: config.Event.Track is not"),
     ("config.Sessions.Race", "on", "damaged: config.Sessions.Race is not"),
     ("config.Event.Grip", float("inf"), "not valid JSON"),
@@ -190,7 +191,8 @@ def test_a_damaged_ac_evo_file_does_not_take_the_list_down(client, new_instance)
     ("config.Event.Layout", "x" * 5000),
     ("config.Cars.my_car.Slots", 10**300),
     ("config.Cars.my_car.Ai", ["auto"]),
-    ("config.Extra", {"AiParams": 5, "IgnoreConfigurationErrors": None}),
+    ("config.Extra", {"IgnoreConfigurationErrors": None}),
+    ("config.Extra", {"AiParams": {"MaxSpeedKph": "fast", "LaneWidthMeters": None}}),
 ])
 def test_settings_that_cannot_run_are_listed_on_the_page(client, server, services,
                                                          path, value) -> None:

@@ -165,6 +165,9 @@ fetched from a CDN -- the GUI works on a LAN with no internet access.
 * Logs and steamcmd output stream over server-sent events.
 * Steam avatars in the Players list come from the manager, not straight from Steam
   (see [Avatars](#avatars)), so the browser still needs nothing from the internet.
+* A browser refuses a form with a number out of range, and says nothing when that field
+  is hidden (in a collapsed card, behind a switch). `app.js` listens for `invalid`: it
+  opens the field's `<details>`, or shows a toast.
 * Static URLs carry a content hash (`app.css?v=...`) and are cached for good;
   pages themselves are `no-store`.
 
@@ -465,6 +468,49 @@ Things the server does that shaped this:
 * When it starts it asks ip-api.com for its public address and country, and downloads
   track locations from GitHub if it has none. Either failing is logged as an error and
   does not stop it, unless tracks without a known location are not allowed.
+
+### AI traffic
+
+The page's fields are stored in `Extra.AiParams` under AssettoServer's own names, so one
+that was set by hand before it was on the page shows up there, and keys the page does
+not have survive a save. `MaxPlayerCount` alone is kept elsewhere
+(`Options.AiMaxPlayers`). The server checks `AiParams` with traffic off too, so
+`_ai_params_errors` does as well. It stops on a lane width under 2.1 m
+(`LANE_WIDTH_MIN`) only when it works out the lanes.
+
+The presets (`TRAFFIC_PRESETS`) are the values of every `TrafficDensity` field. The page
+fills them in and nothing stores which was picked: the picker shows the one whose values
+the fields have, or Custom. *Heavy* is *Rush Hour* from the kit that comes with the
+Beltway 8 track; the others keep its distances. They were set by measuring, with a
+scripted client on `houston_610_mp` (110 traffic slots, 120 km/h, one player) that counted
+the cars around it, averaged over 90 s or more:
+
+| Preset | Going the same way within 200 m, at 160 km/h | At 220 km/h |
+|---|---|---|
+| AssettoServer's default (at its 80 km/h) | 3 | - |
+| Light | 8 | 7 |
+| 104 cars, 20 to 50 m apart, which felt between Light and Medium | 13 | 12 |
+| Medium | 18 | 18 |
+| Heavy | 22 | 21 |
+
+On Beltway 8 they came to 11, 21 and 25, with 5, 11 and 10 more oncoming. A client for
+this has to keep moving its steering or gas: after 10 s without either the server takes
+the player for away and adds no more traffic.
+
+Lanes are looked for at `LaneWidthMeters` to the side, within 2 m. That is also how
+oncoming lanes are found, so two-way traffic does nothing on a track whose median is
+wider: on `houston_610_mp` 3 m gave no oncoming cars, and 5.61 m gave 10 within 200 m,
+with as many going the same way as before.
+
+It keeps those lanes in `server/cache/`, in a file named after a hash of the track's AI
+files alone. What is in it also depends on `LaneWidthMeters`, `TwoWayTraffic` and
+`SmoothCamber`: on the Beltway 8 track, 3 m and 5.61 m gave different contents under the
+same name. So the entrypoint notes these three in `cache/made-with`, and empties the
+folder when they differ. It is done there, not by the manager, because only a start
+knows which config that run reads (a save can land while the lanes are being worked
+out), and because the folder is the server's, which could put a link in it. The
+entrypoint finds them with `grep`, relying on `_extra_cfg` writing one key per line;
+`tests/test_ac_entrypoint.py` runs the two together.
 
 ### The folders
 

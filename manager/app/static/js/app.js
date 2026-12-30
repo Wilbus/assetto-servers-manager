@@ -44,6 +44,19 @@
     showToast({ kind: 'error', message: 'Could not reach the manager.' });
   });
 
+  // The browser refuses a form with a number out of range and points at the field.
+  // When that is out of sight it does nothing at all, so bring it in sight, or say
+  // what is wrong.
+  document.addEventListener('invalid', function (event) {
+    const input = event.target;
+    const details = input.closest('details');
+    if (details) details.open = true;
+    if (input.checkVisibility()) return;
+    const label = input.labels[0] ? input.labels[0].firstChild.textContent.trim()
+      : input.getAttribute('aria-label') || input.name;
+    showToast({ kind: 'error', message: label + ': ' + input.validationMessage });
+  }, true);
+
   // -- confirmation ---------------------------------------------------------
   //
   // hx-confirm opens a styled dialog instead of window.confirm. The question is
@@ -293,6 +306,7 @@
     // choices that only apply to some setups, and which mods need a link.
     Alpine.data('acServer', function () {
       const input = (name) => document.getElementById(name);
+      const aiParam = (name) => input('Extra.AiParams.' + name);
       return {
         query: '',
         usedOnly: false,
@@ -304,10 +318,14 @@
         weatherFx: false,
         csp: false,
         traffic: false,
+        trafficSlots: 0,
+        trafficWanted: 0, // cars per player
+        presets: [],      // [key, label, {setting: value}]
         cars: [],         // ids with a slot
         modsInUse: false,
         init() {
           this.rows = this.$refs.cars ? Array.from(this.$refs.cars.rows) : [];
+          this.presets = JSON.parse(this.$refs.preset.dataset.presets);
           this.update();
         },
         slotsOf(row) {
@@ -324,8 +342,26 @@
           const used = this.rows.filter((row) => this.slotsOf(row) > 0);
           this.cars = used.map((row) => row.dataset.car);
           this.slots = used.reduce((sum, row) => sum + this.slotsOf(row), 0);
+          this.trafficSlots = used.reduce((sum, row) => sum +
+            (row.querySelector('select').value === 'none' ? 0 : this.slotsOf(row)), 0);
+          this.trafficWanted = Number(aiParam('AiPerPlayerTargetCount').value);
+          const preset = this.presets.find(([, , values]) => Object.entries(values)
+            .every(([name, value]) => aiParam(name).value !== '' &&
+                                      Number(aiParam(name).value) === value));
+          this.$refs.preset.value = preset ? preset[0] : 'custom';
           const links = this.$refs.downloads ? Array.from(this.$refs.downloads.rows) : [];
           this.modsInUse = links.some((row) => this.uses(row));
+        },
+        // Fill in what the preset stands for. "Custom" is for whoever wants to do that
+        // themselves, so show them where.
+        pickPreset() {
+          const preset = this.presets.find(([key]) => key === this.$refs.preset.value);
+          if (!preset) { this.$refs.density.open = true; return; }
+          Object.entries(preset[2]).forEach(([name, value]) => {
+            aiParam(name).value = value;
+          });
+          aiParam('AiPerPlayerTargetCount').dispatchEvent(
+            new Event('change', { bubbles: true }));
         },
         uses(row) {
           return row.dataset.kind === 'Tracks' ? row.dataset.id === this.track

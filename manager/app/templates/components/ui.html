@@ -80,19 +80,21 @@ every {{ every }} [document.visibilityState === 'visible' && !document.querySele
 </section>
 {%- endmacro %}
 
-{# One scalar config field, rendered from its games.base.Field description. #}
-{% macro field(field, value) -%}
+{# One scalar config field, rendered from its games.base.Field description. `key` is
+   the name it has elsewhere, shown under the label for whoever has it from there. #}
+{% macro field(field, value, key="") -%}
+{% set label %}{{ field.label }}{% if key %}<span class="key">{{ key }}</span>{% endif %}{% endset %}
 {% if value is none and field.default is not none %}{% set value = field.default %}{% endif %}
 {% if field.kind == "bool" %}
   <div class="field check">
     <input type="checkbox" id="{{ field.path }}" name="{{ field.path }}"
            {% if value %}checked{% endif %}>
-    <label for="{{ field.path }}">{{ field.label }}</label>
+    <label for="{{ field.path }}">{{ label }}</label>
     {% if field.help %}<p class="hint">{{ field.help }}</p>{% endif %}
   </div>
 {% else %}
   <div class="field{% if field.kind == 'area' %} wide{% endif %}" {% if field.warning %}x-data="{ warn: {{ 'false' if value in field.recommended else 'true' }} }"{% endif %}>
-    <label for="{{ field.path }}">{{ field.label }}</label>
+    <label for="{{ field.path }}">{{ label }}</label>
     {% if field.kind == "select" %}
       <select id="{{ field.path }}" name="{{ field.path }}"
               {% if field.warning %}data-recommended="{{ field.recommended|join(' ') }}"

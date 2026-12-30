@@ -73,8 +73,25 @@ EDITS = {
     "Options.SteamAuth": (True, False),
     "Options.MissingCarChecksums": (True, False),
     "Options.MissingTrackParams": (False, True),
-    "Options.Ai": (True, False),
+    "Options.Ai": (True, True),         # the rest is only there with it
     "Options.AiMaxPlayers": (3, 5),
+    "Extra.AiParams.AiPerPlayerTargetCount": (104, 26),
+    "Extra.AiParams.MaxAiTargetCount": (208, 52),
+    "Extra.AiParams.MaxSpeedKph": (117, 95.5),
+    "Extra.AiParams.MinAiSafetyDistanceMeters": (22, 14),
+    "Extra.AiParams.MaxAiSafetyDistanceMeters": (47, 28),
+    "Extra.AiParams.TwoWayTraffic": (True, False),
+    "Extra.AiParams.AiBehaviorUpdateIntervalHz": (6, 4),
+    "Extra.AiParams.MinSpawnDistancePoints": (185, 90),
+    "Extra.AiParams.MaxSpawnDistancePoints": (475, 390),
+    "Extra.AiParams.SpawnSafetyDistanceToPlayerMeters": (260, 120.5),
+    "Extra.AiParams.PlayerRadiusMeters": (490, 250),
+    "Extra.AiParams.PlayerPositionOffsetMeters": (160, 0),
+    "Extra.AiParams.MaxPlayerDistanceToAiSplineMeters": (15, 8.5),
+    "Extra.AiParams.MaxSpeedVariationPercent": (0.16, 0),
+    "Extra.AiParams.RightLaneOffsetKph": (0, -5),
+    "Extra.AiParams.LaneWidthMeters": (5.61, 2.1),
+    "Extra.AiParams.SplineHeightOffsetMeters": (0.5, -0.25),
 }
 
 
@@ -137,6 +154,9 @@ def test_every_field_is_saved_and_shown_back(signed_in, edit, services, server) 
         "track", "ac_present", "MoreWeather", "MoreWeatherFx"}
 
     signed_in.mark_page()
+    field(edit, "Options.Ai").check()
+    for part in ("traffic-density", "traffic-more"):
+        edit.get_by_test_id(part).locator("summary").click()
     for turn in (0, 1):
         # WeatherFX decides which of the two weather lists is there to use.
         for name, values in EDITS.items():
@@ -250,6 +270,78 @@ def test_choices_that_depend_on_a_switch(edit) -> None:
     expect(edit.get_by_test_id("no-ai-line")).to_be_hidden()
     edit.get_by_test_id("track").select_option("my_track|club")
     expect(edit.get_by_test_id("no-ai-line")).to_be_visible()
+
+
+def test_traffic_is_tuned_on_the_page(signed_in, edit, services, server) -> None:
+    speed = field(edit, "Extra.AiParams.MaxSpeedKph")
+    width = field(edit, "Extra.AiParams.LaneWidthMeters")
+    expect(speed).to_be_hidden()
+    field(edit, "Options.Ai").check()
+    expect(speed).to_be_visible()
+    expect(width).to_be_hidden()
+    more = edit.get_by_test_id("traffic-more")
+    more.locator("summary").click()
+    expect(more).to_contain_text("LaneWidthMeters")     # as in a track's own file
+    width.fill("5.61")
+    save(signed_in)
+    expect(width).to_be_visible()       # open, as something in it is set
+    params = services.store.load_config(server)["Extra"]["AiParams"]
+    assert (params["LaneWidthMeters"], params["PlayerRadiusMeters"]) == (5.61, 200)
+
+
+def test_a_preset_sets_the_density(signed_in, edit, services, server) -> None:
+    preset = edit.get_by_test_id("traffic-preset")
+    gap = field(edit, "Extra.AiParams.MaxAiSafetyDistanceMeters")
+    few = edit.get_by_test_id("few-traffic-slots")
+    expect(preset).to_be_hidden()
+    field(edit, "Options.Ai").check()
+    expect(preset).to_have_value("default")
+    expect(gap).to_be_hidden()
+    preset.select_option(label="Heavy")
+    expect(gap).to_have_value("28")
+    expect(preset).to_have_value("heavy")
+    # my_car's three slots are all that traffic has.
+    expect(few).to_contain_text("asks for 104 cars around each player, but traffic has 3")
+    field(edit, "slots.abarth500").fill("104")
+    field(edit, "ai.abarth500").select_option("fixed")
+    expect(few).to_be_hidden()
+    field(edit, "slots.abarth500").fill("4")
+    save(signed_in)
+    params = services.store.load_config(server)["Extra"]["AiParams"]
+    assert params == {**ac.DEFAULTS["Extra"]["AiParams"], **ac.TRAFFIC_PRESETS[-1][2]}
+
+    expect(preset).to_have_value("heavy")
+    expect(gap).to_be_hidden()
+    preset.select_option(label="Custom")                # shows what there is to set
+    gap.fill("40")
+    expect(preset).to_have_value("custom")
+    gap.fill("28")
+    expect(preset).to_have_value("heavy")
+    gap.fill("")
+    expect(preset).to_have_value("custom")
+    preset.select_option(label="Light")
+    expect(gap).to_have_value("66")
+    save(signed_in)
+    edit.reload()
+    expect(preset).to_have_value("light")
+
+
+def test_a_number_out_of_range_is_never_refused_in_silence(edit) -> None:
+    """The browser stops the save, and has nowhere to say why when the field is out
+    of sight."""
+    field(edit, "Options.Ai").check()
+    more = edit.get_by_test_id("traffic-more")
+    width = field(edit, "Extra.AiParams.LaneWidthMeters")
+    more.locator("summary").click()
+    width.fill("1")
+    more.locator("summary").click()
+    expect(width).to_be_hidden()
+    edit.get_by_test_id("save").click()
+    expect(width).to_be_focused()                       # opened to show it
+    field(edit, "Options.Ai").uncheck()
+    expect(width).to_be_hidden()
+    edit.get_by_test_id("save").click()
+    expect(edit.get_by_test_id("toast")).to_contain_text("Lane width (m): Value must")
 
 
 def test_csp_options_show_when_it_is_required(signed_in, edit, services, server) -> None:
