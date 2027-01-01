@@ -271,15 +271,18 @@ def test_a_block_cut_short_by_the_next_line_still_counts() -> None:
     assert roster.drivers()[0].last_valid is False
 
 
-def test_the_managers_note_inside_a_block_is_not_part_of_it() -> None:
-    """A scheduled restart's warning is written into the same log, and can land
-    in the middle of a leaderboard block. It is not a verdict on anyone."""
+@pytest.mark.parametrize("line", [
+    "[manager] Scheduled restart in 5 minutes.",
+    '[proxy] 192.0.2.1 "GET /car_state { last_lap { flags: 2 } } HTTP/1.1" 404',
+])
+def test_a_line_that_is_not_the_servers_is_not_part_of_a_block(line: str) -> None:
+    """A scheduled restart's warning and the HTTP proxy's lines are written into the
+    same log, and can land in the middle of a leaderboard block."""
     roster = AcEvoRoster()
     join(roster, CAR_A, "Ava Racer", AVA)
     lap(roster, CAR_A, "02:10.000")
     block = leaderboard_lines((CAR_A, 130_000, 1))
-    feed_all(roster, [*block[:-1], "[manager] Scheduled restart in 5 minutes.",
-                      block[-1]])
+    feed_all(roster, [*block[:-1], line, block[-1]])
     assert roster.drivers()[0].last_valid is False
 
 

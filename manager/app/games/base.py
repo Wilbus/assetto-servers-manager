@@ -23,24 +23,31 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class PortSpec:
-    """One port a server binds. It advertises its own port, so there is no
-    remapping to be had."""
+    """One port a server is reached on. It advertises that number itself, so the
+    host always publishes the same one."""
 
     port: int
     protocol: str  # "tcp" | "udp"
+    # What listens for it inside the container, when that is not the game itself.
+    container_port: int | None = None
 
     @property
     def key(self) -> str:
         return f"{self.port}/{self.protocol}"
 
+    @property
+    def container_key(self) -> str:
+        return f"{self.container_port or self.port}/{self.protocol}"
 
-def server_ports(server: dict) -> list[PortSpec]:
+
+def server_ports(server: dict, http_container_port: int | None = None) -> list[PortSpec]:
     """The ports in a config's Server section, which every game keeps under the
     same three names. One that is not a number is left out: validate() says so."""
     specs = []
     for key, protocol in (("TcpPort", "tcp"), ("UdpPort", "udp"), ("HttpPort", "tcp")):
         try:
-            specs.append(PortSpec(int(server.get(key) or 0), protocol))
+            specs.append(PortSpec(int(server.get(key) or 0), protocol,
+                                  http_container_port if key == "HttpPort" else None))
         except (TypeError, ValueError, OverflowError):
             continue
     # TCP and UDP commonly share a number; dedupe on port+protocol.

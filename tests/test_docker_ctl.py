@@ -18,7 +18,7 @@ from app.docker_ctl import (
     _parse_docker_time,
     log_config,
 )
-from app.games.acevo import MODS_BIND
+from app.games.acevo import MODS_BIND, PROXY_PORT
 from app.instances import Instance
 from fakes import StubDockerClient
 
@@ -32,7 +32,7 @@ def json_file(max_size: str, max_file: str = "5", **extra: str) -> dict:
             "Config": {"max-size": max_size, "max-file": max_file, **extra}}
 
 
-PORTS = {"9700/tcp": 9700, "9700/udp": 9700, "8081/tcp": 8081}
+PORTS = {"9700/tcp": 9700, "9700/udp": 9700, f"{PROXY_PORT}/tcp": 8081}
 SERVER = {"TcpPort": 9700, "UdpPort": 9700, "HttpPort": 8081}
 
 
@@ -115,6 +115,9 @@ def test_each_reason_is_named(settings) -> None:
                            instance()) == "it is not on the isolated server network"
     old = container(ports={**PORTS, "9700/udp": 9701})
     assert recreate_reason(settings, old, instance()) == "its ports changed"
+    # Made before there was a proxy: the game's HTTP port is published as it is.
+    bare = container(ports={"9700/tcp": 9700, "9700/udp": 9700, "8081/tcp": 8081})
+    assert recreate_reason(settings, bare, instance()) == "its ports changed"
 
 
 def test_no_container_needs_no_recreate(settings) -> None:
@@ -131,14 +134,15 @@ def test_containers_are_created_with_published_ports_and_the_log_cap(services, n
     logging = client.created["log_config"]
     assert logging["Type"] == "json-file"
     assert logging["Config"] == {"max-size": "3m", "max-file": "5"}
-    # Its own network stack, with the config's ports published one to one.
+    # Its own network stack, with the config's ports published under their own
+    # numbers, and the HTTP one leading to the proxy rather than the game.
     assert "network_mode" not in client.created
     assert client.created["network"] == "acevo-servers"
     server = services.store.load_config(inst)["Server"]
     assert client.created["ports"] == {
         f"{server['TcpPort']}/tcp": server["TcpPort"],
         f"{server['UdpPort']}/udp": server["UdpPort"],
-        f"{server['HttpPort']}/tcp": server["HttpPort"]}
+        f"{PROXY_PORT}/tcp": server["HttpPort"]}
     assert client.created["environment"] == [
         f"GAME_DIR={services.store.host_game_dir(inst)}", "USER_SUDO=no"]
 

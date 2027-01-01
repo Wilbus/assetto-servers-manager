@@ -79,6 +79,9 @@ CAR_LOG_LEVELS = ("debug", "trace")
 # feed() ignores it -- except inside a leaderboard block, which takes every
 # unprefixed line as part of itself, so that is checked for by name.
 MANAGER_PREFIX = "[manager] "
+# What the entrypoint puts before each line of the HTTP port's proxy, which can land
+# in a leaderboard block the same way.
+PROXY_PREFIX = "[proxy] "
 
 # spdlog's prefix: [time] [channel] [level] message. The container runs in UTC.
 _HEADER = re.compile(
@@ -198,8 +201,8 @@ class AcEvoRoster:
         if self._block is not None:
             # A leaderboard runs to the blank line its message ends with (one
             # "lines {...}" entry per car), or failing that to the next line.
-            if line.startswith(MANAGER_PREFIX):
-                return  # the manager's note, not part of the block
+            if line.startswith((MANAGER_PREFIX, PROXY_PREFIX)):
+                return  # not the server's, so not part of the block
             if header is None and line.strip():
                 self._block.append(line.strip())
                 return

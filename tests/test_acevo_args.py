@@ -292,6 +292,14 @@ def test_upgrading_saved_levels_keeps_what_runs(debug, upgraded) -> None:
     assert launcher["Debug"] == upgraded
 
 
+def test_the_entrypoint_can_ask_for_the_http_port(tmp_path, monkeypatch, capsys) -> None:
+    config = tmp_path / "server_launcher.json"
+    config.write_text('{"Server": {"HttpPort": "8750"}}')
+    monkeypatch.setattr("sys.argv", ["acevo_args.py", "-c", str(config), "--http-port"])
+    assert acevo_args.main() == 0
+    assert capsys.readouterr().out == "8750\n"
+
+
 def test_the_messages_log_is_filtered_unless_kept() -> None:
     assert acevo_args.filters_messages({})
     assert acevo_args.filters_messages({"Debug": None})

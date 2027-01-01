@@ -58,6 +58,15 @@ docker compose up -d
 Running servers carry on as they are. When the update changes the server image, each
 one picks it up on its next **Restart**, which also clears its log.
 
+Each AC EVO server has an nginx in front of its HTTP port. `./build.sh` also updates
+that to the newest stable release, so run it now and then, and after an nginx
+[security advisory](https://nginx.org/en/security_advisories.html). To see the version a
+server is running:
+
+```bash
+docker exec acevo-<server id> nginx -v
+```
+
 ## Assetto Corsa servers
 
 A new server is ready to start if the stock content is installed: practice at Magione,
@@ -205,6 +214,9 @@ Keep the file private: anyone who has it can read the server's passwords.
 Each server card shows a live `players / max` count. A running server showing
 `? / max` is either still starting or cannot be reached by the manager; if it stays
 that way, set `GAME_HOST` in `.env` to the Docker host's address.
+
+Strangers on the internet also send requests to that port. On an AC EVO server, the ones
+that were refused or broke off are in its log as `[proxy]` lines, with their address.
 
 On an AC EVO server, the card's **Players** button lists who is connected, the car
 each one is in and, in sessions with lap times, their laps. Cars need the server's **messages** log level

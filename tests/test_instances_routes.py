@@ -11,6 +11,7 @@ import json
 import re
 import socket
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -511,6 +512,16 @@ def test_ports_dedupe_by_number_and_protocol() -> None:
     specs = acevo.ports({"Server": {"TcpPort": 9750, "UdpPort": 9750,
                                       "HttpPort": 8750}})
     assert sorted(s.key for s in specs) == ["8750/tcp", "9750/tcp", "9750/udp"]
+
+
+def test_the_proxy_listens_where_the_http_port_is_published() -> None:
+    [http] = [s for s in acevo.ports({"Server": {"HttpPort": 8750}})]
+    assert (http.key, http.container_key) == ("8750/tcp", f"{acevo.PROXY_PORT}/tcp")
+    conf = (Path(__file__).parents[1]
+            / "images/acevo-server/status_proxy.conf").read_text()
+    assert f"listen {acevo.PROXY_PORT};" in conf
+    assert all(field.minimum > acevo.PROXY_PORT for field in acevo.FIELDS
+               if field.path.endswith("Port"))
 
 
 def test_edit_page_shows_a_port_conflict_before_any_save(client, new_instance) -> None:
