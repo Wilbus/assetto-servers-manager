@@ -172,7 +172,33 @@ fetched from a CDN -- the GUI works on a LAN with no internet access.
   is hidden (in a collapsed card, behind a switch). `app.js` listens for `invalid`: it
   opens the field's `<details>`, or shows a toast.
 * Static URLs carry a content hash (`app.css?v=...`) and are cached for good;
-  pages themselves are `no-store`.
+  pages themselves are `no-store`. The font URLs in `app.css` have a fixed `?v=`, as
+  `asset()` does not reach into the sheet: change it when a font file changes.
+
+### The look
+
+"Race control": near-black and white with the emblem's red. What is not obvious from
+`app.css`:
+
+* **Red is the brand, not trouble.** `--accent` and `--brand` mark where you are and
+  what has the focus; the two look alike to `--danger`, so an error always has an icon
+  or a word too. Primary buttons are black or white for the same reason.
+* **Colours are `light-dark()` pairs** that follow the element's `color-scheme`. The top
+  bar and the sign-in page are dark in both modes by setting only that.
+* **Cut corners are drawn on `::before` and `::after`**, behind the content. A
+  `clip-path` on the card or button itself would cut off focus rings. Dialogs are
+  clipped, having none near the edge.
+* **Uppercase is CSS only**, so names keep their case in the page and for screen readers.
+* **A server card is one grid** across the status block, which the poll swaps whole: there
+  `.status-block` and `.status-main` are `display: contents`. The card's left edge reads
+  the state off the badge with `:has()`, so a swap updates it.
+* **The section menu** on the settings page is built by `app.js` from the
+  `[data-collapse-key]` cards and rebuilt after a swap, so a new card needs nothing. It
+  shows from 1100 px wide.
+* **Fonts** are Barlow and Barlow Condensed (OFL), latin and latin-ext only, in
+  `static/vendor/fonts/`. Other scripts fall back to the system's font.
+* `favicon.svg` has a white tile behind the emblem; `emblem.svg` is the same without it,
+  with the black half white, for dark backgrounds.
 
 ## The launch encoder
 
@@ -703,9 +729,8 @@ The marks follow the dataviz skill:
 - a dot on the peak;
 - a crosshair that snaps to a step, moved by the pointer or by the arrow keys.
 
-They are drawn in `--chart`. In light mode that is the accent. In dark mode it is
-one step darker (`#878efa`): the dark accent `#8b93ff` is OKLCH L 0.704, just
-outside the validator's 0.48–0.70 band for marks.
+They are drawn in `--chart`, which is the accent. Both of its values (`#c62026`,
+`#ff6259`) pass the skill's validator on their surface; check again if they change.
 
 ### The tabs
 

@@ -17,7 +17,9 @@
   </div>
 </div>
 
-<form class="card stack" method="post" action="/instances/new" style="max-width: 640px">
+<div class="form-columns">
+<form class="card stack" method="post" action="/instances/new">
+  <h2>Create a server</h2>
   {% if error %}
     <p class="alert alert-error" role="alert">{{ icon('alert') }}<span>{{ error }}</span></p>
   {% endif %}
@@ -46,7 +48,7 @@
   </div>
 </form>
 
-<form class="card stack" method="post" action="/instances/import" style="max-width: 640px"
+<form class="card stack" method="post" action="/instances/import"
       enctype="multipart/form-data" data-testid="import-form">
   <h2>Import a server</h2>
   {% if import_error %}
@@ -74,4 +76,5 @@
     <button type="submit" class="btn btn-primary">{{ icon('upload') }}<span>Import</span></button>
   </div>
 </form>
+</div>
 {% endblock %}

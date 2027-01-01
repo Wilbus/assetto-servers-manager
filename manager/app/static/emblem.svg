@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="113 5 400 330" role="img" aria-label="Assetto Server Manager">
+  <!-- favicon.svg's emblem without its tile, for dark backgrounds: the half that is
+       black there is white here. -->
+  <path fill="#ffffff" d="M113 265 303 75V216L238 281V211L113 335z"/>
+  <path fill="#d8262d" d="M323 125 443 5V75L323 195zM323 220 389 155V200L513 75V146L394 265H323z"/>
+</svg>

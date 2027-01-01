@@ -52,6 +52,11 @@
         current log.</p></div>
   {% endif %}
 
+  <div class="edit-layout">
+  {# The list of sections, filled by app.js from the cards below: which ones there
+     are depends on the game and its mode. #}
+  <nav class="section-menu" aria-label="Settings sections" data-testid="section-menu"></nav>
+
   <form id="edit-form" method="post" action="/instances/{{ instance.id }}/edit"
         hx-post="/instances/{{ instance.id }}/edit" hx-target="#edit-page"
         hx-select="#edit-page" hx-swap="outerHTML" hx-disabled-elt="find button[type=submit]"
@@ -188,5 +193,6 @@
       {% endif %}
     </div>
   </form>
+  </div>
 </div>
 {% endblock %}

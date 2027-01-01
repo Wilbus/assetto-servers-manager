@@ -1,19 +1,16 @@
 {# The live part of an instance: state, players and the start/stop controls.
    Returned on its own by the lifecycle actions, and out-of-band (oob=True) by the
-   status polls, so the rest of the card is never re-rendered under the user. #}
+   status polls, so the rest of the card is never re-rendered under the user.
+
+   Its three parts are placed by app.css: across the card's grid on the list page, in
+   a row on the settings page. #}
 {% from "components/ui.html" import icon, action, status_pill %}
 {% set instance = row.instance %}
 {% set target = "#status-" ~ instance.id %}
 <div id="status-{{ instance.id }}" class="status-block" data-testid="status"
      {% if oob %}hx-swap-oob="true"{% endif %}>
   <div class="status-main">
-    <div class="status-line">
-      {{ status_pill(row) }}
-      <span class="players {{ '' if row.running else 'idle' }}" data-testid="players"
-            title="{% if not row.running %}Not running{% elif row.players is none %}The server did not answer on its HTTP port — still starting, or not reachable from the manager (GAME_HOST){% else %}Players connected{% endif %}">
-        {{ icon('users') }}<span>{{ row.players_label }}</span>
-      </span>
-    </div>
+    {{ status_pill(row) }}
     {% if row.next_restart %}
       {# Recomputed by the status poll, so it counts down without a poll of its own. #}
       <p class="next-restart" data-testid="next-restart"
@@ -22,6 +19,12 @@
       </p>
     {% endif %}
   </div>
+  {# "12 / 24", with the cap smaller. #}
+  {% set now, slash, cap = row.players_label.partition(" / ") %}
+  <span class="count {{ '' if row.running else 'idle' }}" data-testid="players"
+        title="{% if not row.running %}Not running{% elif row.players is none %}The server did not answer on its HTTP port — still starting, or not reachable from the manager (GAME_HOST){% else %}Players connected{% endif %}">
+    {{ icon('users') }}<span>{{ now }}{% if cap %}<small>{{ slash }}{{ cap }}</small>{% endif %}</span>
+  </span>
   <div class="actions">
     {% if row.running %}
       {{ action("/instances/" ~ instance.id ~ "/restart", "Restart", "restart", target, testid="restart", needs_saved=True) }}
