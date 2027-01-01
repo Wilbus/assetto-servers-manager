@@ -696,14 +696,10 @@ two minutes reached the game not once, and every poll was answered.
   `Start Server` empties the Players list.
 
 nginx comes from nginx.org's own repository, as Ubuntu's is an older release with fixes
-backported. There is no version to bump: the Dockerfile's `nginx-version` stage fetches
-the package list on every build and passes on only the newest stable version, so a new
-release rebuilds the image and otherwise its id stays the same. A build therefore needs
-nginx.org to be reachable. The libraries nginx loads are updated in the same step, so as
-often. The keys its packages are signed with are in the repository (`nginx_signing.asc`),
-so that whoever controls the site alone cannot replace both. Should nginx move to a new
-key, the build fails on the signature: check the new one against the fingerprints in
-nginx's own Docker image before replacing the file.
+backported. The keys its packages are signed with are in the repository
+(`nginx_signing.asc`), so that whoever controls the site alone cannot replace both.
+Should nginx move to a new key, the build fails on the signature: check the new one
+against the fingerprints in nginx's own Docker image before replacing the file.
 
 ## Player count history
 
@@ -1014,12 +1010,35 @@ network, arrives from the gateway, so it is opt-in. Direct access to the manager
 address from the default bridge is already refused by Docker. After a Docker
 upgrade, check the source address in the manager's access log again.
 
+## Updates in the AC EVO image
+
+The Wine base image is rebuilt by its maintainers now and then (the one of 25 October
+2026 was still the newest at the end of that year), so the packages in it fall behind:
+216 had an update by then, 187 of them for security. `images/acevo-server/Dockerfile`
+installs them, and nginx, whenever there are any:
+
+* The `updates` stage fetches the repositories' indexes on every build. When one has
+  changed it makes the list of what an upgrade would install, and only that list leaves
+  the stage. So a build with nothing to install keeps the image's id, and no server is
+  recreated for it. Checked by running the stage again (same id) and by changing one
+  version in the list (new id).
+* There is no version to bump, and a build needs Ubuntu's and nginx's repositories to be
+  reachable.
+* Wine is held: it changes only with the base image.
+* Updates Ubuntu is still phasing in are left out, as which machines get those is a
+  draw. Security updates are never phased.
+
+It makes the image about 1 GB larger, as the replaced files stay in the base's layers.
+
 ## No root in server containers
 
 Assetto Corsa's containers run as `SERVER_UID` from the start. AC EVO's need more: the
 docker-wine base image adds `wineuser` to the `sudo` group with the password
 `wineuser`. They are created with `USER_SUDO=no`, which takes it out of the group on
-each start. `_stale` recreates a container made without it.
+each start. `_stale` recreates a container made without it. The image also has no setuid or
+setgid programs left (`sudo`, `su`, `mount` and the like), so a bug in one of those is no
+way to root either. The base's entrypoint does its work as root before it starts the
+game, and needs none of them.
 
 `no-new-privileges` would also block other setuid programs, but cannot be used:
 under snap Docker with AppArmor (Docker 29.10, kernel 5.15), a container with it
