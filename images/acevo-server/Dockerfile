@@ -12,30 +12,46 @@
 ARG BASE_IMAGE="scottyhardy/docker-wine"
 ARG BASE_TAG="latest"
 
-# The newest stable nginx in the project's own repository, which has security fixes
-# the day they are published. The package list is fetched again on every build, but only
-# the version leaves this stage: a new release rebuilds the image, and nothing else does.
-FROM ${BASE_IMAGE}:${BASE_TAG} AS nginx-version
-ADD https://nginx.org/packages/ubuntu/dists/noble/nginx/binary-amd64/Packages /tmp/packages
-RUN awk '$1 == "Package:" { name = $2 } $1 == "Version:" && name == "nginx" { print $2 }' \
-        /tmp/packages | sort -V | tail -n 1 > /nginx-version \
-    && grep -q . /nginx-version
-
-FROM ${BASE_IMAGE}:${BASE_TAG}
-
-# python3 is only needed to regenerate the launch blobs at start-up (json + zlib);
-# nginx stands in front of the game's HTTP port (see status_proxy.conf). The libraries
-# it loads are named so that they are updated with it: the base image's are older.
-COPY --from=nginx-version /nginx-version /opt/acevo/nginx-version
+# What both stages below install from: the base image's repositories and nginx's own,
+# which has security fixes the day they are published. Its key is kept here rather than
+# fetched, so that the site alone cannot replace both key and packages.
+FROM ${BASE_IMAGE}:${BASE_TAG} AS sources
 COPY --chmod=644 images/acevo-server/nginx_signing.asc /usr/share/keyrings/nginx.asc
 RUN echo "deb [signed-by=/usr/share/keyrings/nginx.asc] https://nginx.org/packages/ubuntu noble nginx" \
-        > /etc/apt/sources.list.d/nginx.list \
-    && apt-get update \
-    && DEBIAN_FRONTEND="noninteractive" apt-get install -y --no-install-recommends \
-        "nginx=$(cat /opt/acevo/nginx-version)" \
-        libc6 libcrypt1 libpcre2-8-0 libssl3t64 zlib1g \
-        python3 \
-    && rm -rf /var/lib/apt/lists/*
+        > /etc/apt/sources.list.d/nginx.list
+# Ubuntu hands an ordinary update to some machines first: wait until all may have it,
+# so that two builds agree. Security updates are not held like that.
+RUN echo 'APT::Get::Never-Include-Phased-Updates "true";' > /etc/apt/apt.conf.d/90phased
+# The game runs on Wine: a new one comes with a new base image, not as an update.
+RUN dpkg-query -W -f '${db:Status-Abbrev} ${binary:Package}\n' 'wine*' \
+        | awk '$1 == "ii" { print $2 }' | xargs apt-mark hold
+
+# The updates there are. The three indexes are fetched again on every build, and when one
+# has changed the list is made again. Only the list leaves this stage, so the image is
+# rebuilt when there is something to install, and otherwise keeps its id.
+FROM sources AS updates
+ADD http://archive.ubuntu.com/ubuntu/dists/noble-updates/InRelease /tmp/updates
+ADD http://security.ubuntu.com/ubuntu/dists/noble-security/InRelease /tmp/security
+ADD https://nginx.org/packages/ubuntu/dists/noble/InRelease /tmp/nginx
+RUN apt-get update \
+    && { apt-get -s upgrade && apt-get -s install --no-install-recommends nginx python3; } > /tmp/plan \
+    && sed -n 's/^Inst \([^ ]*\) .*(\([^ ]*\) .*/\1 \2/p' /tmp/plan | sort -u > /updates \
+    && grep -q '^nginx ' /updates
+
+FROM sources
+
+# python3 is only needed to regenerate the launch blobs at start-up (json + zlib);
+# nginx stands in front of the game's HTTP port (see status_proxy.conf).
+#
+# Last, no program may run as another user than the one who starts it (sudo, su, mount):
+# nothing here needs that, and it is the usual way from a broken-into game to root.
+COPY --from=updates /updates /opt/acevo/updates
+RUN apt-get update \
+    && export DEBIAN_FRONTEND=noninteractive \
+    && apt-get upgrade -y -o Dpkg::Options::=--force-confold \
+    && apt-get install -y --no-install-recommends nginx python3 \
+    && rm -rf /var/lib/apt/lists/* \
+    && find / -xdev -type f -perm /6000 -exec chmod a-s {} +
 
 # The dedicated server is a console application: it never opens a window, so it
 # needs neither an X server nor a remote desktop. Both are explicitly disabled
