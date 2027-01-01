@@ -24,14 +24,16 @@ RUN awk '$1 == "Package:" { name = $2 } $1 == "Version:" && name == "nginx" { pr
 FROM ${BASE_IMAGE}:${BASE_TAG}
 
 # python3 is only needed to regenerate the launch blobs at start-up (json + zlib);
-# nginx stands in front of the game's HTTP port (see status_proxy.conf).
+# nginx stands in front of the game's HTTP port (see status_proxy.conf). The libraries
+# it loads are named so that they are updated with it: the base image's are older.
 COPY --from=nginx-version /nginx-version /opt/acevo/nginx-version
-ADD --chmod=644 https://nginx.org/keys/nginx_signing.key /usr/share/keyrings/nginx.asc
+COPY --chmod=644 images/acevo-server/nginx_signing.asc /usr/share/keyrings/nginx.asc
 RUN echo "deb [signed-by=/usr/share/keyrings/nginx.asc] https://nginx.org/packages/ubuntu noble nginx" \
         > /etc/apt/sources.list.d/nginx.list \
     && apt-get update \
     && DEBIAN_FRONTEND="noninteractive" apt-get install -y --no-install-recommends \
         "nginx=$(cat /opt/acevo/nginx-version)" \
+        libc6 libcrypt1 libpcre2-8-0 libssl3t64 zlib1g \
         python3 \
     && rm -rf /var/lib/apt/lists/*
 
@@ -50,7 +52,7 @@ ENV WINEDEBUG=-all \
 
 COPY shared/acevo_args.py /opt/acevo/acevo_args.py
 COPY shared/acevo_log_filter.py /opt/acevo/acevo_log_filter.py
-COPY images/acevo-server/status_proxy.conf /opt/acevo/status_proxy.conf
+COPY images/acevo-server/status_proxy.conf images/acevo-server/proxy_log.sed /opt/acevo/
 COPY images/acevo-server/entrypoint.sh /opt/acevo/run.sh
 RUN chmod +x /opt/acevo/run.sh
 

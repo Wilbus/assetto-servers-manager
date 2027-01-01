@@ -687,15 +687,23 @@ two minutes reached the game not once, and every poll was answered.
 * It is not watched: nginx's master restarts its worker, and a server whose nginx did not
   start runs on without a player count.
 * Its lines go straight to the container's log as `[proxy] `, not through the server's
-  pipe. `AcEvoRoster.feed()` drops them by name, as it does `[manager] `. nginx logs a bad
-  request's bytes raw, so the entrypoint replaces what is not printable. A normal request
+  pipe. `AcEvoRoster.feed()` drops them by name, as it does `[manager] `. A normal request
   logs nothing.
+* **What a client sent must stay out of those lines**, and they must stay short
+  (`proxy_log.sed`). A line over 4 KB is written in pieces, and with the request in it, one
+  could be made so that a piece started a line of its own, without the label. Aimed at
+  that, 927 of 6,735 requests got a line of their choosing into the log, and a made-up
+  `Start Server` empties the Players list.
 
 nginx comes from nginx.org's own repository, as Ubuntu's is an older release with fixes
 backported. There is no version to bump: the Dockerfile's `nginx-version` stage fetches
 the package list on every build and passes on only the newest stable version, so a new
 release rebuilds the image and otherwise its id stays the same. A build therefore needs
-nginx.org to be reachable.
+nginx.org to be reachable. The libraries nginx loads are updated in the same step, so as
+often. The keys its packages are signed with are in the repository (`nginx_signing.asc`),
+so that whoever controls the site alone cannot replace both. Should nginx move to a new
+key, the build fails on the signature: check the new one against the fingerprints in
+nginx's own Docker image before replacing the file.
 
 ## Player count history
 
