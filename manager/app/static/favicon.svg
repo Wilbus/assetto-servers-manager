@@ -1,16 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="Assetto Server Manager">
-  <rect width="32" height="32" rx="7" fill="#1f6feb"/>
-  <g fill="#0b4fc0">
-    <rect x="13" y="7" width="6" height="6"/>
-    <rect x="7" y="13" width="6" height="6"/>
-    <rect x="19" y="13" width="6" height="6"/>
-    <rect x="13" y="19" width="6" height="6"/>
-  </g>
-  <g fill="#ffffff">
-    <rect x="7" y="7" width="6" height="6"/>
-    <rect x="19" y="7" width="6" height="6"/>
-    <rect x="13" y="13" width="6" height="6"/>
-    <rect x="7" y="19" width="6" height="6"/>
-    <rect x="19" y="19" width="6" height="6"/>
+  <!-- White tile: the emblem's black half would vanish on a dark tab bar. -->
+  <rect width="32" height="32" rx="6" fill="#ffffff"/>
+  <g transform="translate(2 4.45) scale(.07) translate(-113 -5)">
+    <path fill="#000000" d="M113 265 303 75V216L238 281V211L113 335z"/>
+    <path fill="#c62026" d="M323 125 443 5V75L323 195zM323 220 389 155V200L513 75V146L394 265H323z"/>
   </g>
 </svg>
