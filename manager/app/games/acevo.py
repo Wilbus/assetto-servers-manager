@@ -50,6 +50,10 @@ LOG_HINT = ("With the default settings, three drivers logged about 0.4 MB an hou
 # entrypoint links this into the wine prefix; both sides must agree on it.
 MODS_BIND = "/mods"
 
+# Where nginx listens inside the container, in front of the game's HTTP port; the
+# image's status_proxy.conf must agree. No server can be given a port this low.
+PROXY_PORT = 80
+
 # The base image puts the game's user in the sudo group, with its own name as the
 # password. This is its switch for leaving the user out.
 NO_SUDO = "USER_SUDO=no"
@@ -579,8 +583,8 @@ def _apply_cars(cfg: dict, form: dict[str, list[str]]) -> None:
 
 
 def ports(cfg: dict) -> list[PortSpec]:
-    """Ports this config makes the server bind, for conflict checks."""
-    return server_ports(cfg.get("Server", {}))
+    """Ports this config takes on the host, and where each goes in the container."""
+    return server_ports(cfg.get("Server", {}), http_container_port=PROXY_PORT)
 
 
 def validate(cfg: dict, game_dir: Path | None,

@@ -98,6 +98,17 @@ trap shutdown TERM INT
 WINEDEBUG="$(python3 /opt/acevo/acevo_args.py -c "$CONFIG" --wine-debug)"
 export WINEDEBUG
 
+# Docker publishes the config's HttpPort to this proxy, not to the game: see
+# status_proxy.conf. Its lines go straight to the container's log, not through the
+# server's pipe, so nothing here can hold that open. Should it not start, the server
+# still does: only the player count is lost. nginx logs a bad request as it came, so
+# what is not printable is replaced before it can reach a terminal.
+http_port="$(python3 /opt/acevo/acevo_args.py -c "$CONFIG" --http-port)"
+proxy_conf=/tmp/acevo-status-proxy.conf
+sed "s/@GAME_HTTP_PORT@/$http_port/" /opt/acevo/status_proxy.conf > "$proxy_conf"
+nginx -e stderr -c "$proxy_conf" -g 'daemon off;' \
+    > >(LC_ALL=C sed -u 's/[^[:print:]]/?/g; s/^/[proxy] /') 2>&1 &
+
 cd "$GAME_DIR"
 # The manager's Players list reads this line for the run's log flags.
 log "starting $EXE (WINEDEBUG=$WINEDEBUG; extra args: ${GAME_ARGS[*]:4})"

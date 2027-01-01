@@ -489,6 +489,8 @@ def main() -> int:
     ap.add_argument("--filters-messages", action="store_true",
                     help="print yes if the server's output goes through "
                          "acevo_log_filter.py, no if it is logged in full")
+    ap.add_argument("--http-port", action="store_true",
+                    help="print the port the server's own HTTP listener uses")
     args = ap.parse_args()
 
     launcher = load_launcher(args.config)
@@ -499,6 +501,10 @@ def main() -> int:
 
     if args.filters_messages:
         print("yes" if filters_messages(launcher) else "no")
+        return 0
+
+    if args.http_port:
+        print(int(launcher["Server"]["HttpPort"]))
         return 0
 
     docs = build_documents(launcher, args.game_dir)

@@ -68,9 +68,9 @@ def log_config(instance: Instance) -> dict[str, str]:
 
 
 def published_ports(instance: Instance, cfg: dict) -> dict[str, int]:
-    """The config's ports, each published under the same number on the host:
-    the server tells its game's backend the numbers it listens on."""
-    return {spec.key: spec.port for spec in instance.adapter.ports(cfg)}
+    """Container port -> host port. The host's is always the config's number: that is
+    the one the server tells its game's backend."""
+    return {spec.container_key: spec.port for spec in instance.adapter.ports(cfg)}
 
 
 # What a call to the daemon can raise: its refusal, or the HTTP client giving up.

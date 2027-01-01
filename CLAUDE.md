@@ -121,7 +121,7 @@ than in a spawned container. The GUI shows a code box when the prompt appears.
 |---|---|
 | `shared/acevo_args.py` | `server_launcher.json` → the two launch blobs. Copied into both images. |
 | `shared/acevo_log_filter.py` | Drops the messages channel's routine lines between the server and its Docker log. Copied into the server image. |
-| `images/acevo-server/` | AC EVO's per-server image: Wine + the launch wrapper. No steamcmd. |
+| `images/acevo-server/` | AC EVO's per-server image: Wine + the launch wrapper, and nginx in front of its HTTP port. No steamcmd. |
 | `images/ac-server/` | Assetto Corsa's: AssettoServer + the launch wrapper. |
 | `manager/app/main.py` | `create_app()`: wires settings and services into the app. |
 | `manager/app/routes/` | HTTP routes, one module per page. Thin by design. |
@@ -658,6 +658,45 @@ recorder asks separately, once a minute, and keeps what it gets (see
 Servers publish that port on the Docker host, which `docker-compose.yml` maps to
 `host.docker.internal` inside the manager's container. `GAME_HOST` overrides it.
 
+### The proxy in front of AC EVO's HTTP port
+
+The game's HTTP code (build 0.10.1) cannot be left open to the internet by itself.
+Reproduced on a server with no network access:
+
+* A client that resets its connection before the game has accepted it breaks the port
+  for good: every later request gets `Failed to accept TCP connection` until a restart.
+  It took 1 to 5 tries, or 1 while another connection was being handled.
+* It serves one connection at a time without a timeout, so a client that connects and
+  sends nothing blocks everyone else for as long as it stays.
+
+On three live servers this had the port down for 21 to 36 % of two weeks, showing as
+`? / max`. Plain connects that close, and the manager's own polls and timeouts, do no harm.
+
+So `HttpPort` is published to nginx inside the container (`PROXY_PORT` in
+`games/acevo.py`, `status_proxy.conf` in the image), and nginx asks the game on
+127.0.0.1. The game still listens on `HttpPort` itself, as that is the number it gives
+its backend. With nginx in front, the same attacks and 2,691 mixed bad connections in
+two minutes reached the game not once, and every poll was answered.
+
+* The game only ever sees one fixed `GET /`: no header, argument or body of the client's
+  is passed on, other paths are a 404 as they are from the game, and an answer is reused
+  for a second. Nothing older is served, so a game that stops answering still shows `?`.
+* It prevents a lockup but cannot end one.
+* It runs as the game's user, on port 80: Docker lets any user bind low ports in a
+  container, and no config can have a port under 1024.
+* It is not watched: nginx's master restarts its worker, and a server whose nginx did not
+  start runs on without a player count.
+* Its lines go straight to the container's log as `[proxy] `, not through the server's
+  pipe. `AcEvoRoster.feed()` drops them by name, as it does `[manager] `. nginx logs a bad
+  request's bytes raw, so the entrypoint replaces what is not printable. A normal request
+  logs nothing.
+
+nginx comes from nginx.org's own repository, as Ubuntu's is an older release with fixes
+backported. There is no version to bump: the Dockerfile's `nginx-version` stage fetches
+the package list on every build and passes on only the newest stable version, so a new
+release rebuilds the image and otherwise its id stays the same. A build therefore needs
+nginx.org to be reachable.
+
 ## Player count history
 
 The Players dialog's History tab graphs each server's player count over time.
@@ -934,7 +973,8 @@ file would take the list down for all of them.
 ## Server networking
 
 Each server container is on the `acevo-servers` bridge (`<CONTAINER_PREFIX>-servers`)
-with `TcpPort`, `UdpPort` and `HttpPort` published under the same numbers, so it
+with `TcpPort`, `UdpPort` and `HttpPort` published under the same numbers (AC EVO's
+`HttpPort` to [a proxy](#the-proxy-in-front-of-ac-evos-http-port)), so it
 cannot reach the host's localhost. Publishing is fixed at create time, so `_stale`
 recreates a container whose ports differ from its config.
 
