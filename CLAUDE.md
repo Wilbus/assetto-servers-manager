@@ -165,6 +165,8 @@ fetched from a CDN -- the GUI works on a LAN with no internet access.
   every 60 s. Closing the dialog empties it, which ends the poll. Every poll uses
   `poll_trigger()` from `components/ui.html`, so they all pause under the same
   conditions (see [The tabs](#the-tabs)).
+* The Mods page is `<details>` rows, so it works without JavaScript. `app.js` keeps which
+  are open in sessionStorage (`data-remember`), because each action swaps the whole list.
 * Logs and steamcmd output stream over server-sent events.
 * Steam avatars in the Players list come from the manager, not straight from Steam
   (see [Avatars](#avatars)), so the browser still needs nothing from the internet.
@@ -607,10 +609,20 @@ credited in the file). `ui_*.json` files in mods are often not valid JSON;
 `data/mods-ac/`, apart from AC EVO's because every `.json` in that one is read as a
 car. `install_zip` unpacks into a hidden folder and renames it, so a half-unpacked mod
 is never listed. `ac_content.plan_zip` finds the car and track folders at any depth and
-picks what is kept: the files above, the `ui_*.json` info, and each skin as an empty
-folder, for its name. The size limits are on what is kept, but an unsafe path refuses
+picks what is kept: the files above, the `ui_*.json` info, each skin as an empty
+folder, for its name, and `preview.jpg` or `.png` of the first skin and of each layout. The size limits are on what is kept, but an unsafe path refuses
 the zip wherever it is. An id can be in one package only, or the packages' names would
 decide which copy a server gets.
+
+The Mods page shows those pictures, at `/mods/picture`, and what the `ui_*.json` says
+(`ac_content.details`). Both are whatever a stranger put in a zip. The description's HTML
+is reduced to text, a link must be http(s), and a picture is served only if it starts as a
+JPEG or PNG does, since an SVG from the manager's own origin could carry script.
+
+Uploading a zip under the name of a package that exists adds the pictures the package
+lacks, if every other file is byte for byte the same (`ac_content.add_pictures`). That is
+for mods stored before pictures were kept: deleting them first would leave servers
+without the mod meanwhile.
 
 ### Download links
 

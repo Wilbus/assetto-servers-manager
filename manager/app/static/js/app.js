@@ -307,6 +307,38 @@
     buildSectionMenu();
   });
 
+  // -- remembered <details> ------------------------------------------------
+  //
+  // The Mods page is rows that open. Which ones are is kept for the tab, as an
+  // action in a row swaps the whole list for a fresh, closed one.
+
+  const OPEN_PREFIX = 'acevo:open:';
+
+  function restoreOpen() {
+    document.querySelectorAll('details[data-remember]').forEach(function (one) {
+      try {
+        const stored = window.sessionStorage.getItem(OPEN_PREFIX + one.dataset.remember);
+        if (stored) one.open = stored === 'open';
+      } catch (e) {
+        // Storage refused: they start as the page has them.
+      }
+    });
+  }
+
+  // Before listening: a <details> that starts open reports that too, and would
+  // overwrite what is stored.
+  restoreOpen();
+  document.addEventListener('htmx:afterSwap', restoreOpen);
+  document.addEventListener('toggle', function (event) {  // it does not bubble
+    const key = event.target.dataset && event.target.dataset.remember;
+    if (!key) return;
+    try {
+      window.sessionStorage.setItem(OPEN_PREFIX + key, event.target.open ? 'open' : 'closed');
+    } catch (e) {
+      // As above.
+    }
+  }, true);
+
   // -- Alpine components ----------------------------------------------------
 
   document.addEventListener('alpine:init', function () {

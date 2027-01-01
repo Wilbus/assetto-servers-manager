@@ -10,8 +10,17 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
-from fastapi.responses import HTMLResponse
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+)
+from fastapi.responses import HTMLResponse, Response
 
 from ..auth import requires_auth
 from ..games import DEFAULT_GAME, GAMES, ac
@@ -45,6 +54,17 @@ def _run(request: Request, services: Svc, action, *args,
 @router.get("/mods", response_class=HTMLResponse)
 def mods_page(request: Request, services: Svc, game: str = Query(DEFAULT_GAME)):
     return _page(request, services, game=game if game in GAMES else DEFAULT_GAME)
+
+
+@router.get("/mods/picture")
+def mods_picture(services: Svc, package: str, kind: str, id: str, layout: str = ""):
+    """An Assetto Corsa car's or track's own picture."""
+    if (found := services.ac_mods.picture(package, kind, id, layout)) is None:
+        raise HTTPException(404, "No such picture")
+    content, content_type = found
+    return Response(content, media_type=content_type, headers={
+        "Cache-Control": "private, max-age=31536000, immutable",
+        "X-Content-Type-Options": "nosniff"})
 
 
 @router.post("/mods/upload", response_class=HTMLResponse)

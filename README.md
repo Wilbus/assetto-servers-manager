@@ -118,11 +118,16 @@ them on a server's settings page and **Restart** it.
 
 Only a `.zip` is accepted. Unpack a `.7z` or `.rar` and zip the car or track *folder*:
 its name is the id that players must have too, so a zip of only what is inside it is
-refused. One zip can hold several cars and tracks, at any depth. The page lists cars and
-tracks in separate sections; a zip that had both is in each, and deleting it in either
-deletes all of it.
+refused. One zip can hold several cars and tracks, at any depth. 
+The page lists cars and tracks in separate sections that collapse. Click a mod to see its
+specs, description, layouts and the button to delete it. Deleting removes everything that
+came in the same zip, and says so first.
 
-Just the few files a server reads are kept, without the models and textures. A
+A mod's own picture is shown if it has one. Mods uploaded before pictures were kept have
+none: upload the same zip, with the same file name, again to add them. Nothing else about
+the mod changes, so servers can go on using it.
+
+Just the few files a server reads are kept, and a picture, without the models and textures. A
 mod cannot replace a stock car or track. If you delete a mod a server still uses, that
 server refuses to start and names what is missing.
 

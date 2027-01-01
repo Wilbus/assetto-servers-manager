@@ -2,76 +2,98 @@
 {% from "components/ui.html" import icon, spinner %}
 {% macro count(items, word) %}{{ items|length }} {{ word }}{{ "" if items|length == 1 else "s" }}{% endmacro %}
 
-{# One kind of content and the packages that have any. A package with both is in both
-   sections, each time with only that section's content. #}
-{% macro section(kind, title, packages) %}
-<section data-testid="mods-{{ kind }}" aria-labelledby="mods-{{ kind }}-title">
-  <h2 class="section-title" id="mods-{{ kind }}-title">{{ title }}</h2>
-  {% for package in packages %}{{ package_card(kind, package) }}{% else %}
+{# One kind of content, as rows that open. Each row is a car or a track; the package
+   it came in is what Delete is for. `data-remember` is for app.js. #}
+{% macro section(kind, title, entries) %}
+<details class="card mod-section" open data-testid="mods-{{ kind }}" data-remember="ac:{{ kind }}">
+  <summary><h2>{{ title }}</h2><span class="muted">{{ entries|length }}</span>{{ icon('chevron') }}</summary>
+  {% for entry in entries %}{{ mod(kind, entry) }}{% else %}
     <p class="muted">No {{ kind }} installed.</p>
   {% endfor %}
-</section>
+</details>
 {% endmacro %}
 
-{% macro package_card(kind, package) %}
-  <section class="card" data-testid="package" data-package="{{ package.name }}">
-    <div class="card-head">
-      <h3>{{ package.name }}</h3>
-      <form method="post" action="/mods/delete" hx-post="/mods/delete"
-            hx-target="#mods-list" hx-select="#mods-list" hx-swap="outerHTML"
-            hx-confirm="{% if package.used_by %}{{ package.name }} is still used by {{ package.used_by|join(', ') }}. Those servers will refuse to start without it. {% endif %}{% if package.cars and package.tracks %}This deletes {{ count(package.cars, 'car') }} and {{ count(package.tracks, 'track') }}. {% endif %}{% if package.used_by %}Delete anyway?{% else %}Delete {{ package.name }}? Re-adding it means uploading it again.{% endif %}"
-            data-confirm-label="Delete" data-confirm-title="Delete mod">
-        <input type="hidden" name="game" value="{{ tab }}">
-        <input type="hidden" name="name" value="{{ package.name }}">
-        <button type="submit" class="btn btn-ghost btn-sm" data-testid="delete-package">
-          {{ icon('trash') }}<span>Delete</span></button>
-      </form>
-    </div>
-    <dl class="facts">
-      <div><dt>Kept</dt><dd>{{ (package.size / 1048576)|round(1) }} MB</dd></div>
-      <div><dt>Used by</dt><dd>{{ package.used_by|join(", ") if package.used_by else "—" }}</dd></div>
-    </dl>
-    {% if package.cars and package.tracks %}
-      <p class="hint">Also has
-        {{ count(package.tracks, "track") if kind == "cars" else count(package.cars, "car") }}.
-        The size, the servers and Delete are for the whole package.</p>
-    {% endif %}
+{% macro mod(kind, entry) %}
+{% set item, package, about = entry.item, entry.package, entry.details %}
+<details class="mod" data-testid="package" data-package="{{ package.name }}"
+         data-remember="ac:{{ kind }}:{{ item.id }}">
+  <summary>
+    <span class="mod-picture">
+      {%- if entry.picture %}<img src="{{ entry.picture }}" alt="" loading="lazy" data-testid="mod-picture">
+      {%- else %}{{ icon('car' if kind == 'cars' else 'flag') }}{% endif -%}
+    </span>
+    <span class="mod-title">
+      <span class="mod-name">{{ item.name }}</span>
+      <span class="muted small"><span class="mono">{{ item.id }}</span>
+        {%- if item.version %} · v{{ item.version }}{% endif %}</span>
+    </span>
+    {% if entry.warnings %}<span class="mod-warn" title="Has a warning">{{ icon('alert') }}<span>Warning</span></span>{% endif %}
+    <span class="mod-use small {{ '' if entry.used_by else 'muted' }}">
+      {{- "Used by " ~ entry.used_by|join(", ") if entry.used_by else "Not used" }}</span>
+    {{ icon('chevron') }}
+  </summary>
 
-    {% for warning in package.warnings[kind] %}
-      <div class="alert alert-warn" style="margin-top: 0.9rem">{{ icon('alert') }}<p>{{ warning }}</p></div>
+  <div class="mod-body">
+    {% for warning in entry.warnings %}
+      <div class="alert alert-warn">{{ icon('alert') }}<p>{{ warning }}</p></div>
     {% endfor %}
+    <div class="mod-about">
+      {% if kind == "cars" and entry.picture %}
+        <img class="mod-large" src="{{ entry.picture }}" alt="{{ item.name }}" loading="lazy">
+      {% endif %}
+      <div>
+        {% if about.facts or kind == "cars" %}
+          <dl class="facts">
+            {% for label, value in about.facts %}<div><dt>{{ label }}</dt><dd>{{ value }}</dd></div>{% endfor %}
+            {% if kind == "cars" %}<div><dt>Skins</dt><dd>{{ count(item.skins, "skin") }}</dd></div>{% endif %}
+          </dl>
+        {% endif %}
+        {% if about.description %}<p class="mod-description">{{ about.description }}</p>{% endif %}
+        {% if about.tags %}<p class="mod-tags">{% for tag in about.tags %}<span class="tag">{{ tag }}</span> {% endfor %}</p>{% endif %}
+        {% if about.url %}<p><a href="{{ about.url }}" target="_blank" rel="noopener noreferrer">The author's page</a></p>{% endif %}
+      </div>
+    </div>
 
-    {% if kind == "cars" %}
-    <div class="table-wrap" style="margin-top: 0.9rem">
-      <table>
-        <thead><tr><th>Car</th><th>ID</th><th>Version</th><th>Skins</th></tr></thead>
-        <tbody>
-          {% for car in package.cars %}
-            <tr><td>{{ car.name }}</td><td class="mono">{{ car.id }}</td>
-              <td>{{ car.version or "—" }}</td><td>{{ count(car.skins, "skin") }}</td></tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-    {% elif kind == "tracks" %}
-    <div class="table-wrap" style="margin-top: 0.9rem">
-      <table>
-        <thead><tr><th>Track</th><th>ID</th><th>Version</th><th>Layouts</th></tr></thead>
-        <tbody>
-          {% for track in package.tracks %}
-            <tr><td>{{ track.name }}</td><td class="mono">{{ track.id }}</td>
-              <td>{{ track.version or "—" }}</td>
-              <td>{% for layout in track.layouts %}
-                <div>{% if layout.id %}{{ layout.name }}: {% endif -%}
-                  {{ layout.pits ~ " pits" if layout.pits else "pits not given" }}
-                  {%- if layout.ai %}, AI line{% endif %}</div>
-              {% endfor %}</td></tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
+    {% if kind == "tracks" %}
+      <ul class="layouts">
+        {% for layout in item.layouts %}
+          <li>
+            {% if layout.id in entry.layout_pictures %}<img src="{{ entry.layout_pictures[layout.id] }}" alt="" loading="lazy">{% endif %}
+            <span>{% if layout.id %}{{ layout.name }}: {% endif -%}
+              {{ layout.pits ~ " pits" if layout.pits else "pits not given" }}
+              {%- if layout.ai %}, AI line{% endif %}</span>
+          </li>
+        {% endfor %}
+      </ul>
     {% endif %}
-  </section>
+
+    {% if not entry.picture %}
+      <p class="hint" data-testid="no-picture">No picture here. If the mod has one, upload the same zip
+        again: that adds the picture and changes nothing else.</p>
+    {% endif %}
+    {{ package_foot(package) }}
+  </div>
+</details>
+{% endmacro %}
+
+{# The package: its size, what else is in it, and Delete. #}
+{% macro package_foot(package) %}
+{% set total = package.cars|length + package.tracks|length %}
+{% set holds %}{% if package.cars %}{{ count(package.cars, "car") }}{% endif %}{% if package.cars and package.tracks %} and {% endif %}{% if package.tracks %}{{ count(package.tracks, "track") }}{% endif %}{% endset %}
+<div class="mod-foot">
+  <p class="muted small">Package <span class="mono">{{ package.name }}</span>,
+    {{ (package.size / 1048576)|round(1) }} MB kept
+    {%- if total > 1 %}. It has {{ holds }}, and Delete removes them all{% endif %}.</p>
+  <form method="post" action="/mods/delete" hx-post="/mods/delete"
+        hx-target="#mods-list" hx-select="#mods-list" hx-swap="outerHTML"
+        hx-confirm="{% if package.used_by %}{{ package.name }} is still used by {{ package.used_by|join(', ') }}. Those servers will refuse to start without it. {% endif %}{% if total > 1 %}This deletes {{ holds }}. {% endif %}{% if package.used_by %}Delete anyway?{% else %}Delete {{ package.name }}? Re-adding it means uploading it again.{% endif %}"
+        data-confirm-label="Delete" data-confirm-title="Delete mod">
+    <input type="hidden" name="game" value="{{ tab }}">
+    <input type="hidden" name="name" value="{{ package.name }}">
+    <button type="submit" class="btn btn-sm btn-danger" data-testid="delete-package">
+      {{ icon('trash') }}<span>Delete</span></button>
+  </form>
+</div>
 {% endmacro %}
 
 {% block title %}Mods{% endblock %}
@@ -84,7 +106,7 @@
     A <code>.zip</code> with the folders of one or more cars or tracks. Unpack a
     <code>.7z</code> or <code>.rar</code> first and zip its car or track folder: the
     folder's name is the id players must have too. This copy is only for the servers,
-    so just the files they read are kept. Players get the mod from the download link on
+    so just the files they read and a picture are kept. Players get the mod from the download link on
     a server's settings page.
   </p>
   <div class="dropzone">
@@ -112,12 +134,19 @@
 {% endif %}
 
 {% if packages %}
-  {{ section("cars", "Cars", packages|selectattr("cars")|list) }}
-  {{ section("tracks", "Tracks", packages|selectattr("tracks")|list) }}
+  {{ section("cars", "Cars", packages|map(attribute="cars")|sum(start=[])|sort(attribute="name")) }}
+  {{ section("tracks", "Tracks", packages|map(attribute="tracks")|sum(start=[])|sort(attribute="name")) }}
   {# Not something an upload can leave, but a folder changed by hand can, and it has
      to stay visible to be deleted. #}
   {% set neither = packages|rejectattr("cars")|rejectattr("tracks")|list %}
-  {% if neither %}{{ section("other", "No car or track found", neither) }}{% endif %}
+  {% if neither %}
+    <section class="card" data-testid="mods-other">
+      <h2>No car or track found</h2>
+      {% for package in neither %}
+        <div data-testid="package" data-package="{{ package.name }}">{{ package_foot(package) }}</div>
+      {% endfor %}
+    </section>
+  {% endif %}
 {% endif %}
 </div>
 {% endblock %}
