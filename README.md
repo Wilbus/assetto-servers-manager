@@ -88,8 +88,8 @@ ten slots of one car and a random admin password. Its settings page has:
   `extra_cfg.yml`, copy its `AiParams`: each field shows the name it has there.
 
   With *Two-way traffic* on but nobody coming the other way, raise the *Lane width*
-  under *Fine-tuning*: 5.61 works on the Houston and Beltway 8 tracks. After you change
-  either, the next start can take a minute longer.
+  under *Fine-tuning*: 5.61 works on the Houston 610 track. After you change either,
+  the next start can take a minute longer.
 
 The stock cars and tracks come from **Steam → Install**. Without them, a server can
 still run on mods.
