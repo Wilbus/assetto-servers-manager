@@ -114,15 +114,19 @@ class AcModService:
         return used
 
 
-def _warnings(content: Content, stock: Content) -> list[str]:
-    warnings = [
-        f"{item.id} comes with the game, so servers use that instead of this one."
-        for item, original in
-        [*((car, stock.car(car.id)) for car in content.cars),
-         *((track, stock.track(track.id)) for track in content.tracks)]
-        if original is not None]
-    warnings += [
-        f"{car.id} has no data.acd, so players' copies of it cannot be checked. A "
-        "server refuses it unless its settings allow that."
-        for car in content.cars if car.data is None]
-    return warnings
+def _warnings(content: Content, stock: Content) -> dict[str, list[str]]:
+    """What is wrong with a package's cars and with its tracks: the page lists the two
+    apart."""
+    def replaced(item) -> str:
+        return (f"{item.id} comes with the game, so servers use that instead of "
+                "this one.")
+
+    return {
+        "cars": [
+            *(replaced(car) for car in content.cars if stock.car(car.id) is not None),
+            *(f"{car.id} has no data.acd, so players' copies of it cannot be checked. "
+              "A server refuses it unless its settings allow that."
+              for car in content.cars if car.data is None)],
+        "tracks": [replaced(track) for track in content.tracks
+                   if stock.track(track.id) is not None],
+    }
