@@ -122,7 +122,7 @@ than in a spawned container. The GUI shows a code box when the prompt appears.
 | `shared/acevo_args.py` | `server_launcher.json` → the two launch blobs. Copied into both images. |
 | `shared/acevo_log_filter.py` | Drops the messages channel's routine lines between the server and its Docker log. Copied into the server image. |
 | `images/acevo-server/` | AC EVO's per-server image: Wine + the launch wrapper, and nginx in front of its HTTP port. No steamcmd. |
-| `images/ac-server/` | Assetto Corsa's: AssettoServer + the launch wrapper. |
+| `images/ac-server/` | Assetto Corsa's: AssettoServer on Microsoft's .NET image + the launch wrapper. |
 | `manager/app/main.py` | `create_app()`: wires settings and services into the app. |
 | `manager/app/routes/` | HTTP routes, one module per page. Thin by design. |
 | `manager/app/services/` | What the routes call: instance lifecycle and validation, mod handling, player counts. |
@@ -458,10 +458,44 @@ here about AssettoServer was checked against 0.0.54, in its source and by runnin
 
 ### The version
 
-`images/ac-server/` is the published image, pinned to `0.0.54` (December 2023), with an
-entrypoint. It is what upstream's `latest` points to too; `0.0.55` exists only as
+`images/ac-server/` takes the program from the published image, pinned to `0.0.54`
+(December 2023), which is what upstream's `latest` points to too. `0.0.55` exists only as
 pre-releases and by default requires Custom Shaders Patch 0.2.0. `AC_BASE_TAG` builds
-another. Its docs call qualifying and race experimental.
+another, with the .NET it needs in `AC_DOTNET` and `AC_UBUNTU` (see `build.sh`). Its docs
+call qualifying and race experimental.
+
+### What it runs on
+
+The published image is as old as the release: .NET 8.0.0 on Debian 12. At the end of 2026
+52 of its 92 packages had an update, 31 of them for security. .NET itself had 132 CVEs
+fixed since (Microsoft's count, other platforms and the SDK included), it answers the
+HTTP port that is open to the internet, and .NET 8 went out of support on 10 November
+2026. So the image is built on Microsoft's `aspnet:10.0-noble`, which is supported until
+November 2028 and comes with new fixes by itself.
+
+AssettoServer's authors made 0.0.54 for .NET 8: `DOTNET_ROLL_FORWARD=Major` is what lets
+it start on 10. Compared on two copies of a 128-slot server with AI traffic, without
+internet, both versions:
+
+* took about 30 s to start, and wrote the same log but for ASP.NET's notes on its keys;
+* let a scripted client in with matching checksums, refused it without them, sent it the
+  same traffic, and counted it in `/INFO`;
+* answered every player count under resets, half-sent requests and 1,000 silent
+  connections. AC EVO's port needs [a proxy](#the-proxy-in-front-of-ac-evos-http-port)
+  for that, this one does not;
+* took the manager's log line, stopped, started again, and exited with 1 on a
+  configuration they refuse;
+* loaded Steam's library and began to connect.
+
+On .NET 10 it used half the memory (376 MB, not 731) and a little more CPU while empty (42%
+of a core, not 36%, side by side).
+
+Not covered by that, as they need the internet or the game: a Steam login, the lobby, and
+Content Manager. Should one of them fail, the Dockerfile before this one, in git, is the
+way back.
+
+The build runs the program once, so that a release made for a newer .NET than the image
+has fails there.
 
 ### From one document to four files
 
@@ -1010,7 +1044,7 @@ network, arrives from the gateway, so it is opt-in. Direct access to the manager
 address from the default bridge is already refused by Docker. After a Docker
 upgrade, check the source address in the manager's access log again.
 
-## Updates in the AC EVO image
+## Updates in the server images
 
 The Wine base image is rebuilt by its maintainers now and then (the one of 25 October
 2026 was still the newest at the end of that year), so the packages in it fall behind:
@@ -1030,15 +1064,20 @@ installs them, and nginx, whenever there are any:
 
 It makes the image about 1 GB larger, as the replaced files stay in the base's layers.
 
+Assetto Corsa's image has the same `updates` stage, for Ubuntu only. There is usually
+little in it, as Microsoft rebuilds its .NET image often, and that alone gives a build a
+new id. Its `apt-get update` has `--error-on=any`: otherwise a repository that cannot be
+reached is only a warning, and the list would be empty as if there were no updates.
+
 ## No root in server containers
 
-Assetto Corsa's containers run as `SERVER_UID` from the start. AC EVO's need more: the
-docker-wine base image adds `wineuser` to the `sudo` group with the password
-`wineuser`. They are created with `USER_SUDO=no`, which takes it out of the group on
-each start. `_stale` recreates a container made without it. The image also has no setuid or
-setgid programs left (`sudo`, `su`, `mount` and the like), so a bug in one of those is no
-way to root either. The base's entrypoint does its work as root before it starts the
-game, and needs none of them.
+Assetto Corsa's containers run as `SERVER_UID` from the start, and the image has no setuid
+or setgid programs left (`su`, `mount` and the like), so a bug in one of those is no way
+to root. AC EVO's image has none either (the base's entrypoint does its work as root
+before it starts the game, and needs none of them), but it needs more: the docker-wine
+base adds `wineuser` to the `sudo` group with the password `wineuser`. Its containers are
+created with `USER_SUDO=no`, which takes it out of the group on each start. `_stale`
+recreates a container made without it.
 
 `no-new-privileges` would also block other setuid programs, but cannot be used:
 under snap Docker with AppArmor (Docker 29.10, kernel 5.15), a container with it

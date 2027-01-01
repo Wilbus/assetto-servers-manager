@@ -58,15 +58,20 @@ docker compose up -d
 Running servers carry on as they are. When the update changes the server image, each
 one picks it up on its next **Restart**, which also clears its log.
 
-`./build.sh` also installs the security updates for what AC EVO servers run on: Ubuntu's,
-and the newest stable release of the nginx in front of their HTTP port. Run it now and
-then, and after an nginx
-[security advisory](https://nginx.org/en/security_advisories.html). When there is nothing
-new, the image stays as it is. Otherwise each server moves to it on its next restart,
-scheduled ones included. To see the nginx version a server is running:
+`./build.sh` also installs the security updates for what the servers run on:
+
+* AC EVO: Ubuntu's, and the newest stable release of the nginx in front of their HTTP port.
+* Assetto Corsa: Ubuntu's, and Microsoft's for the .NET that AssettoServer runs on.
+
+Run it now and then, and after an nginx
+[security advisory](https://nginx.org/en/security_advisories.html) or a
+[.NET security release](https://github.com/dotnet/announcements/labels/Security). When
+there is nothing new, an image stays as it is. Otherwise each of its servers moves to it on
+its next restart, scheduled ones included. To see the version a server is running:
 
 ```bash
-docker exec acevo-<server id> nginx -v
+docker exec acevo-<server id> nginx -v                 # AC EVO
+docker exec acevo-<server id> dotnet --list-runtimes   # Assetto Corsa
 ```
 
 ## Assetto Corsa servers
