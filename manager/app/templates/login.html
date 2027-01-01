@@ -8,9 +8,9 @@
   <link rel="alternate icon" href="/static/favicon.ico" sizes="16x16 32x32">
   <link rel="stylesheet" href="{{ asset('app.css') }}">
 </head>
-<body class="centered">
+<body class="centered signin">
   <form class="card login" method="post" action="/login">
-    <div class="brand"><img src="{{ asset('favicon.svg') }}" alt="">Assetto Server Manager</div>
+    <div class="brand"><img src="{{ asset('emblem.svg') }}" alt=""><span>Assetto Server Manager</span></div>
     {% if error %}
       <p class="alert alert-error" role="alert" data-testid="login-error">{{ error }}</p>
     {% endif %}

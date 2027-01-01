@@ -165,6 +165,8 @@ fetched from a CDN -- the GUI works on a LAN with no internet access.
   every 60 s. Closing the dialog empties it, which ends the poll. Every poll uses
   `poll_trigger()` from `components/ui.html`, so they all pause under the same
   conditions (see [The tabs](#the-tabs)).
+* The Mods page is `<details>` rows, so it works without JavaScript. `app.js` keeps which
+  are open in sessionStorage (`data-remember`), because each action swaps the whole list.
 * Logs and steamcmd output stream over server-sent events.
 * Steam avatars in the Players list come from the manager, not straight from Steam
   (see [Avatars](#avatars)), so the browser still needs nothing from the internet.
@@ -172,7 +174,33 @@ fetched from a CDN -- the GUI works on a LAN with no internet access.
   is hidden (in a collapsed card, behind a switch). `app.js` listens for `invalid`: it
   opens the field's `<details>`, or shows a toast.
 * Static URLs carry a content hash (`app.css?v=...`) and are cached for good;
-  pages themselves are `no-store`.
+  pages themselves are `no-store`. The font URLs in `app.css` have a fixed `?v=`, as
+  `asset()` does not reach into the sheet: change it when a font file changes.
+
+### The look
+
+"Race control": near-black and white with the emblem's red. What is not obvious from
+`app.css`:
+
+* **Red is the brand, not trouble.** `--accent` and `--brand` mark where you are and
+  what has the focus; the two look alike to `--danger`, so an error always has an icon
+  or a word too. Primary buttons are black or white for the same reason.
+* **Colours are `light-dark()` pairs** that follow the element's `color-scheme`. The top
+  bar and the sign-in page are dark in both modes by setting only that.
+* **Cut corners are drawn on `::before` and `::after`**, behind the content. A
+  `clip-path` on the card or button itself would cut off focus rings. Dialogs are
+  clipped, having none near the edge.
+* **Uppercase is CSS only**, so names keep their case in the page and for screen readers.
+* **A server card is one grid** across the status block, which the poll swaps whole: there
+  `.status-block` and `.status-main` are `display: contents`. The card's left edge reads
+  the state off the badge with `:has()`, so a swap updates it.
+* **The section menu** on the settings page is built by `app.js` from the
+  `[data-collapse-key]` cards and rebuilt after a swap, so a new card needs nothing. It
+  shows from 1100 px wide.
+* **Fonts** are Barlow and Barlow Condensed (OFL), latin and latin-ext only, in
+  `static/vendor/fonts/`. Other scripts fall back to the system's font.
+* `favicon.svg` has a white tile behind the emblem; `emblem.svg` is the same without it,
+  with the black half white, for dark backgrounds.
 
 ## The launch encoder
 
@@ -581,10 +609,20 @@ credited in the file). `ui_*.json` files in mods are often not valid JSON;
 `data/mods-ac/`, apart from AC EVO's because every `.json` in that one is read as a
 car. `install_zip` unpacks into a hidden folder and renames it, so a half-unpacked mod
 is never listed. `ac_content.plan_zip` finds the car and track folders at any depth and
-picks what is kept: the files above, the `ui_*.json` info, and each skin as an empty
-folder, for its name. The size limits are on what is kept, but an unsafe path refuses
+picks what is kept: the files above, the `ui_*.json` info, each skin as an empty
+folder, for its name, and `preview.jpg` or `.png` of the first skin and of each layout. The size limits are on what is kept, but an unsafe path refuses
 the zip wherever it is. An id can be in one package only, or the packages' names would
 decide which copy a server gets.
+
+The Mods page shows those pictures, at `/mods/picture`, and what the `ui_*.json` says
+(`ac_content.details`). Both are whatever a stranger put in a zip. The description's HTML
+is reduced to text, a link must be http(s), and a picture is served only if it starts as a
+JPEG or PNG does, since an SVG from the manager's own origin could carry script.
+
+Uploading a zip under the name of a package that exists adds the pictures the package
+lacks, if every other file is byte for byte the same (`ac_content.add_pictures`). That is
+for mods stored before pictures were kept: deleting them first would leave servers
+without the mod meanwhile.
 
 ### Download links
 
@@ -703,9 +741,8 @@ The marks follow the dataviz skill:
 - a dot on the peak;
 - a crosshair that snaps to a step, moved by the pointer or by the arrow keys.
 
-They are drawn in `--chart`. In light mode that is the accent. In dark mode it is
-one step darker (`#878efa`): the dark accent `#8b93ff` is OKLCH L 0.704, just
-outside the validator's 0.48–0.70 band for marks.
+They are drawn in `--chart`, which is the accent. Both of its values (`#c62026`,
+`#ff6259`) pass the skill's validator on their surface; check again if they change.
 
 ### The tabs
 

@@ -13,6 +13,13 @@ def package(page, name):
     return page.locator(f'[data-testid="package"][data-package="{name}"]')
 
 
+def opened(page, name):
+    """The package's row, opened. It stays open when an action swaps the list."""
+    row = package(page, name)
+    row.locator("summary").click()
+    return row
+
+
 def upload(page, name: str, payload: bytes) -> None:
     page.get_by_test_id("upload-file").set_input_files(
         {"name": name, "mimeType": "application/octet-stream", "buffer": payload})
@@ -44,7 +51,7 @@ def test_refused_upload_is_an_error_toast(signed_in) -> None:
 def test_generated_definition_can_be_corrected(signed_in) -> None:
     page = signed_in.goto("/mods")
     upload(page, "genpack.kspkg", generated_packfile())
-    pack = package(page, "genpack")
+    pack = opened(page, "genpack")
     expect(pack).to_contain_text("auto-generated")
     expect(pack).to_contain_text("preset_gen_mech_1")
 
@@ -77,7 +84,7 @@ def test_delete_a_package_in_use(signed_in, new_instance, services) -> None:
     page.reload()
     expect(package(page, "gt3pack")).to_contain_text("Racer")  # used by
 
-    package(page, "gt3pack").get_by_test_id("delete-package").click()
+    opened(page, "gt3pack").get_by_test_id("delete-package").click()
     dialog = page.get_by_test_id("confirm-dialog")
     expect(dialog).to_contain_text("still selected by Racer")
     dialog.get_by_role("button", name="Delete").click()

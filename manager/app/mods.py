@@ -4,7 +4,7 @@ and `data/mods-ac` for Assetto Corsa.
 This module deliberately knows nothing about cars. A package is a named directory
 of files; what those files *declare* is the game's business (`games.acevo.mod_cars`,
 `games.ac_content`). AC EVO's packages keep every file; Assetto Corsa's keep the few
-a server reads (`install_zip`'s `choose`). The rest of this is about AC EVO's.
+a server reads, and a picture (`install_zip`'s `choose`). The rest of this is about AC EVO's.
 
 The store is not what any server reads. Each instance materialises its own flat
 subset of it -- see `InstanceStore.sync_files`. Two reasons the runtime layout is
@@ -23,7 +23,8 @@ import os
 import re
 import shutil
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -187,17 +188,24 @@ def install_zip(mods_dir: Path, filename: str, source: Path, choose: Choose) -> 
     if target.exists():
         raise ModError(f"A mod package called {name!r} already exists. Delete it "
                        "first to replace it.")
+    with unpacked(mods_dir, name, source, choose) as staging:
+        staging.replace(target)
+    return Package(name, target)
+
+
+@contextmanager
+def unpacked(mods_dir: Path, name: str, source: Path, choose: Choose) -> Iterator[Path]:
+    """The parts of a zip that `choose` picks, in a hidden folder of the store that is
+    gone afterwards unless it was moved."""
     mods_dir.mkdir(parents=True, exist_ok=True)
     staging = mods_dir / f".{name}.tmp"
     shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir()
     try:
         extract_zip(source, staging, choose)
-        staging.replace(target)
-    except Exception:
+        yield staging
+    finally:
         shutil.rmtree(staging, ignore_errors=True)
-        raise
-    return Package(name, target)
 
 
 def extract_zip(archive: Path, target: Path, choose: Choose | None = None) -> None:

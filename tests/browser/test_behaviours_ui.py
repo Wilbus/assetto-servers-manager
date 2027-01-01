@@ -226,6 +226,7 @@ def test_zip_upload_shows_progress(signed_in) -> None:
 def test_generated_ids_and_names_edited_twice(signed_in, services) -> None:
     page = signed_in.goto("/mods")
     upload(page, "genpack.kspkg", generated_packfile())
+    package(page, "genpack").locator("summary").click()
     for car_id, name in (("first_mech_1", "First Name"),
                          ("second_mech_1", "Second Name")):
         form = package(page, "genpack").get_by_test_id("edit-package")
@@ -247,6 +248,7 @@ def test_cancel_then_delete_an_unused_mod(signed_in) -> None:
     upload(page, "spare.json", definition("spare_mech_1"))
     dialog = page.get_by_test_id("confirm-dialog")
 
+    package(page, "spare").locator("summary").click()
     package(page, "spare").get_by_test_id("delete-package").click()
     expect(dialog).to_contain_text("Delete spare?")
     dialog.get_by_role("button", name="Cancel").click()

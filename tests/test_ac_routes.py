@@ -8,6 +8,7 @@ import re
 import pytest
 
 from app.games import ac
+from fakes import png
 from helpers import AC_CAR, AC_TRACK, ac_form, add_ac_mod, unescaped, zipped
 
 HX = {"HX-Request": "true"}
@@ -210,7 +211,85 @@ def test_cars_and_tracks_have_their_own_sections(client, services) -> None:
     assert 'data-package="a-track"' not in sections["cars"]
     assert 'data-package="a-car"' not in sections["tracks"]
     assert 'data-package="a-track"' in sections["tracks"]
-    assert "Also has" not in sections["cars"] + sections["tracks"]
+    assert "Delete removes them all" not in sections["cars"] + sections["tracks"]
+
+
+def test_a_mod_says_what_its_author_wrote(client, services) -> None:
+    about = {"name": "My Car GT", "brand": "Mine", "year": 2021, "tags": ["#rwd", 7, None],
+             "description": "Fast.<br>Very &quot;fast&quot;<script>alert(1)</script>",
+             "url": "javascript:alert(1)",
+             "specs": {"bhp": "500 bhp", "acceleration": "--s 0-100", "weight": None}}
+    add_ac_mod(services, files={"my_car/data.acd": b"x",
+                                "my_car/ui/ui_car.json": json.dumps(about).encode()})
+    page = client.get("/mods?game=ac").text
+    for text in ("<dd>Mine</dd>", "<dd>2021</dd>", "<dd>500 bhp</dd>", ">rwd</span>",
+                 "Fast.\nVery &#34;fast&#34;alert(1)"):
+        assert text in page, text
+    for text in ("--s", "<script>alert", "javascript:", "None"):
+        assert text not in page, text
+
+
+PICTURES = {"My Mod v2/content/cars/my_car/skins/01_red/Preview.PNG": png(),
+            "My Mod v2/content/cars/my_car/skins/02_blue/preview.png": png(8),
+            "my_track/ui/gp/preview.png": png(6)}
+
+
+def picture_urls(client) -> list[str]:
+    return list(dict.fromkeys(
+        re.findall(r'src="(/mods/picture[^"]+)"', unescaped(client.get("/mods?game=ac")))))
+
+
+def test_a_mods_own_picture_is_kept_and_shown(client, services) -> None:
+    add_ac_mod(services, files=AC_CAR | AC_TRACK | PICTURES)
+    car, track = picture_urls(client)       # the first skin's only, and one layout's
+    for url, size in ((car, 4), (track, 6)):
+        response = client.get(url)
+        assert response.content == png(size)
+        assert response.headers["content-type"] == "image/png"
+        assert "immutable" in response.headers["cache-control"]
+
+
+@pytest.mark.parametrize("query", [
+    {"package": "nope"}, {"id": "nope"}, {"kind": "nope"}, {"kind": "tracks"},
+    {"id": "../cars/my_car"}, {"package": "../mods-ac/pack"}])
+def test_only_a_stored_picture_is_served(client, services, query) -> None:
+    add_ac_mod(services, files=AC_CAR | PICTURES)
+    good = {"package": "pack", "kind": "cars", "id": "my_car"}
+    assert client.get("/mods/picture", params=good).status_code == 200
+    assert client.get("/mods/picture", params=good | query).status_code == 404
+
+
+def test_something_else_called_a_picture_is_not_served(client, services) -> None:
+    svg = b"<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>"
+    add_ac_mod(services, files=AC_CAR | {
+        "My Mod v2/content/cars/my_car/skins/01_red/preview.png": svg})
+    assert picture_urls(client) == []
+    assert client.get("/mods/picture", params={
+        "package": "pack", "kind": "cars", "id": "my_car"}).status_code == 404
+
+
+def test_pictures_need_a_login(anon) -> None:
+    response = anon.get("/mods/picture?package=pack&kind=cars&id=my_car",
+                        follow_redirects=False)
+    assert response.status_code == 307 and response.headers["location"] == "/login"
+
+
+def test_the_same_zip_again_only_adds_the_pictures(client, services) -> None:
+    add_ac_mod(services)        # as one uploaded before pictures were kept
+    store = services.settings.ac_mods_dir
+    before = {path: path.read_bytes() for path in store.rglob("*") if path.is_file()}
+    everything = AC_CAR | AC_TRACK | PICTURES
+    assert "Added its pictures." in unescaped(upload(client, "pack.zip", everything))
+    assert len(picture_urls(client)) == 2
+    assert {path: path.read_bytes() for path in before} == before
+
+    # Nothing to add, or not the same mod: refused as ever, and nothing is changed.
+    now = sorted(store.rglob("*"))
+    for files in (everything, {**everything,
+                               "My Mod v2/content/cars/my_car/data.acd": b"other"}):
+        assert "A mod package called 'pack' already exists" in unescaped(
+            upload(client, "pack.zip", files))
+        assert sorted(store.rglob("*")) == now
 
 
 def test_a_mods_warnings_are_in_the_section_they_are_about(client, services) -> None:

@@ -7,13 +7,17 @@ The folder name is the id: it is what a server offers and what a player's own co
 must be called.
 
 A mod is mostly models and textures, which a server never opens. What is kept is
-the little it does read, plus the names shown to the user; see `plan_zip`.
+the little it does read, plus what the Mods page shows: names and a small picture.
+See `plan_zip`.
 """
 
 from __future__ import annotations
 
+import filecmp
+import html
 import json
 import re
+import shutil
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from functools import lru_cache
@@ -35,6 +39,13 @@ NOT_LAYOUTS = {"ai", "data", "extension", "skins", "sfx", "texture", "ui"}
 
 INFO_MAX_BYTES = 1024 * 1024
 NAME_MAX = 100
+DESCRIPTION_MAX = 4000
+
+# A skin's or a layout's picture, as the game names it. Only these two types are ever
+# served: by what the file starts with, as a mod can call anything a .png.
+PICTURE = re.compile(r"preview\.(?:jpe?g|png)\Z", re.IGNORECASE)
+PICTURE_TYPES = {b"\xff\xd8\xff": "image/jpeg", b"\x89PNG\r\n\x1a\n": "image/png"}
+PICTURE_MAX_BYTES = 16 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -50,6 +61,12 @@ class Car:
     def data(self) -> Path | None:
         """The packed physics, which players' own copies are checked against."""
         return _child(self.path, "data.acd")
+
+    @property
+    def picture(self) -> Path | None:
+        """The first skin that has one, which is the one the game shows."""
+        return next((found for skin in _folders(_child(self.path, "skins"))
+                     if (found := _picture(skin))), None)
 
 
 @dataclass(frozen=True)
@@ -71,6 +88,10 @@ class Track:
 
     def layout(self, layout_id: str) -> Layout | None:
         return next((one for one in self.layouts if one.id == layout_id), None)
+
+    def picture(self, layout_id: str) -> Path | None:
+        ui = _child(self.path, "ui")
+        return _picture(_child(ui, layout_id) if layout_id else ui)
 
 
 @dataclass(frozen=True)
@@ -254,31 +275,147 @@ def _files(folder: Path | None) -> list[Path]:
 
 def _info(base: Path, *names: str) -> dict[str, str]:
     """What a ui_car.json or ui_track.json says, as short one-line strings."""
+    return parse_info(_read(base, *names))
+
+
+def _read(base: Path, *names: str) -> bytes:
     path: Path | None = base
     for name in names:
         path = _child(path, name) if name else path
     if path is None or not path.is_file():
-        return {}
+        return b""
     try:
         with open(path, "rb") as file:
-            raw = file.read(INFO_MAX_BYTES)
+            return file.read(INFO_MAX_BYTES)
     except OSError:
-        return {}
-    return parse_info(raw)
+        return b""
+
+
+@dataclass(frozen=True)
+class Details:
+    """What a mod says about itself, for people to read: none of it is checked."""
+
+    facts: tuple[tuple[str, str], ...] = ()     # label, value
+    description: str = ""                       # plain text, with line breaks
+    tags: tuple[str, ...] = ()
+    url: str = ""
+
+
+def details(item: Car | Track) -> Details:
+    if isinstance(item, Car):
+        doc = _document(_read(item.path, "ui", "ui_car.json"), CAR_KEYS)
+        specs = doc.get("specs")
+        doc |= specs if isinstance(specs, dict) else {}
+        facts = [(label, _line(doc.get(key))) for key, label in CAR_KEYS.items()]
+    else:
+        layout = item.layouts[0].id if item.layouts else ""
+        doc = _document(_read(item.path, "ui", layout, "ui_track.json"), TRACK_KEYS)
+        doc["length"] = _metres(_line(doc.get("length")))
+        width = _line(doc.get("width"))
+        doc["width"] = f"{width} m" if width[-1:].isdigit() else width
+        facts = [(label, _line(doc.get(key))) for key, label in TRACK_KEYS.items()]
+    tags = doc.get("tags")
+    url = _line(doc.get("url"))
+    return Details(
+        # The game's own template has "--" where nothing was filled in.
+        facts=tuple((label, text) for label, text in facts
+                    if text and not text.startswith("--")),
+        description=_plain(doc.get("description")),
+        tags=tuple(text for tag in (tags if isinstance(tags, list) else [])[:20]
+                   if (text := _line(tag).lstrip("#"))),
+        url=url if url.startswith(("https://", "http://")) else "")
+
+
+CAR_KEYS = {"brand": "Brand", "year": "Year", "class": "Class", "bhp": "Power",
+            "torque": "Torque", "weight": "Weight", "topspeed": "Top speed",
+            "acceleration": "Acceleration", "pwratio": "Weight to power",
+            "country": "Country", "author": "Author"}
+TRACK_KEYS = {"length": "Length", "width": "Width", "run": "Direction",
+              "city": "City", "country": "Country", "year": "Year", "author": "Author"}
+
+
+def _metres(text: str) -> str:
+    """A length as the game's files give it, in metres, in the unit people use."""
+    match = re.match(r"(\d{3,7})(?:\.\d+)?\s*m?\Z", text)
+    return f"{int(match[1]) / 1000:.1f} km" if match else text
+
+
+def _plain(value: object) -> str:
+    """A description as text: mods write them in a little HTML."""
+    if not isinstance(value, str):
+        return ""
+    text = re.sub(r"(?i)<br\s*/?>|</p>", "\n", value)
+    text = html.unescape(re.sub(r"<[^<>]*>", "", text))
+    lines = (_line(line, DESCRIPTION_MAX) for line in text.splitlines())
+    kept = "\n".join("" if re.fullmatch(r"[-=_*\s]+", line) else line for line in lines)
+    return re.sub(r"\n{3,}", "\n\n", kept).strip()[:DESCRIPTION_MAX]
+
+
+def _line(value: object, limit: int = NAME_MAX) -> str:
+    """A value from a UI file as one printable line, or "" for anything else."""
+    if not isinstance(value, str | int | float) or isinstance(value, bool):
+        return ""
+    printable = "".join(c if c.isprintable() else " " for c in str(value))
+    return " ".join(printable.split())[:limit]
+
+
+def picture_type(path: Path) -> str | None:
+    """The content type of a picture, or None for what is not one."""
+    try:
+        if path.stat().st_size > PICTURE_MAX_BYTES:
+            return None
+        with open(path, "rb") as file:
+            start = file.read(8)
+    except OSError:
+        return None
+    return next((kind for magic, kind in PICTURE_TYPES.items()
+                 if start.startswith(magic)), None)
+
+
+def _picture(folder: Path | None) -> Path | None:
+    return next((file for file in _files(folder)
+                 if PICTURE.match(file.name) and picture_type(file)), None)
+
+
+def add_pictures(package: Path, same: Path) -> int | None:
+    """Copy the pictures of another unpacked copy of a mod into the stored one: how
+    many were new, or None if the two are not the same mod."""
+    def split(base: Path) -> tuple[set[Path], set[Path]]:
+        files = {file.relative_to(base) for file in base.rglob("*") if file.is_file()}
+        pictures = {file for file in files if PICTURE.match(file.name)}
+        return files - pictures, pictures
+
+    stored, had = split(package)
+    others, pictures = split(same)
+    if stored != others or not all(
+            filecmp.cmp(package / file, same / file, shallow=False) for file in stored):
+        return None
+    for file in pictures - had:
+        (package / file).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(same / file, package / file)
+    return len(pictures - had)
 
 
 def parse_info(raw: bytes) -> dict[str, str]:
-    """The name, version and pit count in a UI file.
+    """The name, version and pit count in a UI file."""
+    keys = ("name", "version", "pitboxes")
+    doc = _document(raw, keys)
+    return {key: _line(doc[key]) for key in keys
+            if isinstance(doc.get(key), str | int | float)
+            and not isinstance(doc[key], bool)}
+
+
+def _document(raw: bytes, keys: Iterable[str]) -> dict:
+    """A UI file's fields, unchecked.
 
     The game reads these leniently, so mods ship them with a byte order mark, line
     breaks inside strings, Windows encodings and stray commas. One that is not JSON
-    at all still gives up its fields to a search.
+    at all still gives up the fields in `keys` to a search.
     """
     try:
         text = raw.decode("utf-8-sig")
     except UnicodeDecodeError:
         text = raw.decode("cp1252", errors="replace")
-    keys = ("name", "version", "pitboxes")
     try:
         doc = json.loads(text, strict=False)
     except (ValueError, RecursionError):
@@ -286,15 +423,7 @@ def parse_info(raw: bytes) -> dict[str, str]:
         for key in keys:
             if match := re.search(rf'"{key}"\s*:\s*"?([^"\r\n,}}]*)', text):
                 doc[key] = match[1]
-    if not isinstance(doc, dict):
-        return {}
-    info = {}
-    for key in keys:
-        value = doc.get(key)
-        if isinstance(value, str | int | float) and not isinstance(value, bool):
-            printable = "".join(c if c.isprintable() else " " for c in str(value))
-            info[key] = " ".join(printable.split())[:NAME_MAX]
-    return info
+    return doc if isinstance(doc, dict) else {}
 
 
 # -- an uploaded zip -------------------------------------------------------
@@ -316,7 +445,8 @@ def plan_zip(names: Iterable[str]) -> tuple[dict[str, Path], set[Path]]:
 
     Mods are zipped at every depth, so cars and tracks are found by their files
     rather than by where they are. Skins are kept as empty folders, because only
-    their names matter here. Raises ModError for a zip that cannot be used.
+    their names matter here, but for the picture of the first. Raises ModError for a
+    zip that cannot be used.
     """
     paths = {name: PurePosixPath(name.replace("\\", "/")).parts for name in names}
     roots = _roots(paths.values())
@@ -328,14 +458,20 @@ def plan_zip(names: Iterable[str]) -> tuple[dict[str, Path], set[Path]]:
     for root in roots:
         home = Path("content", root.kind, root.id)
         folders.add(home)
+        pictures: list[tuple[Path, str]] = []
         for name, parts in paths.items():
             if parts[:len(root.parts)] != root.parts:
                 continue
             rest = parts[len(root.parts):]
             if root.kind == "cars" and len(rest) > 2 and rest[0].lower() == "skins":
                 folders.add(home / "skins" / rest[1])
+                if len(rest) == 3 and PICTURE.match(rest[2]):
+                    pictures.append((home / "skins" / rest[1] / rest[2].lower(), name))
             elif (kept := _keep(root.kind, rest)) is not None:
                 files[name] = home / kept
+        if pictures:
+            where, name = min(pictures)
+            files[name] = where
     return files, folders
 
 
@@ -395,6 +531,8 @@ def _keep(kind: str, rest: tuple[str, ...]) -> Path | None:
         return Path(*low)
     if len(low) == 3 and low[0] == "ui" and low[2] == "ui_track.json":
         return Path("ui", rest[1], "ui_track.json")
+    if len(low) in (2, 3) and low[0] == "ui" and PICTURE.match(low[-1]):
+        return Path("ui", *rest[1:-1], low[-1])
     if len(low) == 1 and (match := re.match(r"models(?:_(.+))?\.ini\Z", rest[0],
                                             re.IGNORECASE)):
         return Path(f"models_{match[1]}.ini" if match[1] else "models.ini")

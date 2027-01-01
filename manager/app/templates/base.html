@@ -19,7 +19,7 @@
 <body>
 {% set path = request.url.path %}
 <header class="topbar">
-  <a class="brand" href="/"><img src="{{ asset('favicon.svg') }}" alt=""><span>Assetto Servers</span></a>
+  <a class="brand" href="/"><img src="{{ asset('emblem.svg') }}" alt=""><span>Assetto Servers</span></a>
   <nav class="nav" aria-label="Main">
     <a href="/" {% if path == "/" or path.startswith("/instances") %}aria-current="page"{% endif %}>
       {{ icon('server') }}<span>Servers</span></a>

@@ -14,9 +14,9 @@
 
   <dl class="facts">
     {% for key, value in row.summary.items() %}
-      <div {% if key == "Track" %}class="wide"{% endif %}><dt>{{ key }}</dt><dd>{{ value }}</dd></div>
+      <div {% if key == "Track" %}class="wide track"{% endif %}><dt>{{ key }}</dt><dd>{{ value }}</dd></div>
     {% endfor %}
-    <div class="wide">
+    <div class="wide ports">
       <dt>Ports</dt>
       <dd>{% for spec in row.ports %}<span class="chip">{{ spec.port }}/{{ spec.protocol }}</span>{% endfor %}</dd>
     </div>

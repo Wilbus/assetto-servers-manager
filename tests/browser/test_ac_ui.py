@@ -9,6 +9,7 @@ from playwright.sync_api import expect
 
 from app.games import ac
 from app.util.dotpath import get_path
+from fakes import png
 from helpers import AC_CAR, AC_TRACK, add_ac_mod, zipped
 
 # name -> (first edit, second edit), as in test_every_field_ui.
@@ -403,11 +404,12 @@ def test_mods_have_a_tab_for_each_game(signed_in) -> None:
     cars = page.get_by_test_id("mods-cars").locator('[data-package="pack"]')
     tracks = page.get_by_test_id("mods-tracks").locator('[data-package="pack"]')
     expect(cars).to_contain_text("My Car GT")
-    expect(cars).to_contain_text("Also has 1 track.")
     expect(cars).not_to_contain_text("My Track")
     expect(tracks).to_contain_text("My Track - GP: 24 pits, AI line")
     expect(tracks).not_to_contain_text("My Car GT")
     signed_in.settled()
+    expect(tracks.get_by_test_id("delete-package")).to_be_hidden()
+    tracks.locator("summary").click()
     tracks.get_by_test_id("delete-package").click()
     expect(page.get_by_test_id("confirm-dialog")).to_contain_text(
         "This deletes 1 car and 1 track.")
@@ -415,3 +417,38 @@ def test_mods_have_a_tab_for_each_game(signed_in) -> None:
     signed_in.toast("Deleted 'pack'")
     expect(page.get_by_test_id("no-mods")).to_be_visible()
     signed_in.assert_not_reloaded()
+
+
+def test_mods_open_and_sections_collapse(signed_in, services) -> None:
+    add_ac_mod(services, "a-car", AC_CAR | {
+        "My Mod v2/content/cars/my_car/skins/01_red/preview.png": png(8)})
+    add_ac_mod(services, "a-track", AC_TRACK)
+    page = signed_in.goto("/mods?game=ac")
+    car = page.locator('[data-package="a-car"]')
+    picture = car.get_by_test_id("mod-picture")
+    expect(picture).to_be_visible()
+    page.wait_for_function("i => i.complete && i.naturalWidth === 8",
+                           arg=picture.element_handle())
+
+    # A row opens to tell more.
+    expect(car.get_by_text("2 skins")).to_be_hidden()
+    car.locator("summary").click()
+    expect(car.get_by_text("2 skins")).to_be_visible()
+
+    # A section closes on its own, and both are remembered.
+    page.get_by_test_id("mods-tracks").locator("> summary").click()
+    track = page.locator('[data-package="a-track"]')
+    for _ in range(2):
+        expect(track).to_be_hidden()
+        expect(car.get_by_text("2 skins")).to_be_visible()
+        page.reload()
+
+    # An upload swaps the list, which must not undo that either.
+    page.get_by_test_id("upload-file").set_input_files(
+        {"name": "b.zip", "mimeType": "application/zip",
+         "buffer": zipped({"other_car/data.acd": b"x"})})
+    page.get_by_test_id("upload").click()
+    signed_in.toast("Uploaded 'b'")
+    expect(page.locator('[data-package="b"]')).to_be_visible()
+    expect(track).to_be_hidden()
+    expect(car.get_by_text("2 skins")).to_be_visible()

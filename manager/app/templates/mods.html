@@ -36,20 +36,28 @@
   </div>
 {% endif %}
 
+{# Every mod here is cars. `data-remember` is for app.js, which keeps a row open when
+   an action in it swaps the list. #}
+{% if packages %}
+<details class="card mod-section" open data-testid="mods-cars" data-remember="acevo:cars">
+<summary><h2>Cars</h2><span class="muted">{{ packages|length }}</span>{{ icon('chevron') }}</summary>
 {% for package in packages %}
-  <section class="card" data-testid="package" data-package="{{ package.name }}">
-    <div class="card-head">
-      <h2>{{ package.name }}
-        {% if package.generated %}<span class="tag">auto-generated</span>{% endif %}</h2>
-      <form method="post" action="/mods/delete" hx-post="/mods/delete"
-            hx-target="#mods-list" hx-select="#mods-list" hx-swap="outerHTML"
-            hx-confirm="{% if package.used_by %}{{ package.name }} is still selected by {{ package.used_by|join(', ') }}. Those servers will refuse to start until its cars are deselected. Delete anyway?{% else %}Delete {{ package.name }}? Re-adding it means uploading it again.{% endif %}"
-            data-confirm-label="Delete" data-confirm-title="Delete mod">
-        <input type="hidden" name="name" value="{{ package.name }}">
-        <button type="submit" class="btn btn-ghost btn-sm" data-testid="delete-package">
-          {{ icon('trash') }}<span>Delete</span></button>
-      </form>
-    </div>
+  <details class="mod" data-testid="package" data-package="{{ package.name }}"
+           data-remember="acevo:{{ package.name }}">
+    <summary>
+      <span class="mod-title">
+        {% set names = package.cars|map(attribute="display_name")|unique|list %}
+        <span class="mod-name">{{ names[0] if names else package.name }}
+          {% if names|length > 1 %}and {{ names|length - 1 }} more{% endif %}
+          {% if package.generated %}<span class="tag">auto-generated</span>{% endif %}</span>
+        <span class="muted small mono">{{ package.name }}</span>
+      </span>
+      {% if package.warnings or not package.cars %}<span class="mod-warn" title="Has a warning">{{ icon('alert') }}<span>Warning</span></span>{% endif %}
+      <span class="mod-use small {{ '' if package.used_by else 'muted' }}">
+        {{- "Used by " ~ package.used_by|join(", ") if package.used_by else "Not used" }}</span>
+      {{ icon('chevron') }}
+    </summary>
+    <div class="mod-body">
     <dl class="facts">
       <div><dt>Files</dt><dd>{{ package.files }}</dd></div>
       <div><dt>Size</dt><dd>{{ (package.size / 1048576)|round(1) }} MB</dd></div>
@@ -59,7 +67,6 @@
       {% if package.categories %}
         <div><dt>Categories</dt><dd>{{ package.categories|join(", ") }}</dd></div>
       {% endif %}
-      <div><dt>Used by</dt><dd>{{ package.used_by|join(", ") if package.used_by else "—" }}</dd></div>
     </dl>
 
     {% for warning in package.warnings %}
@@ -115,7 +122,21 @@
         <span class="muted small">Rebuilds the definition from what the decoder can read now.</span>
       </form>
     {% endif %}
-  </section>
+    <div class="mod-foot">
+      <p class="muted small">Package <span class="mono">{{ package.name }}</span></p>
+      <form method="post" action="/mods/delete" hx-post="/mods/delete"
+            hx-target="#mods-list" hx-select="#mods-list" hx-swap="outerHTML"
+            hx-confirm="{% if package.used_by %}{{ package.name }} is still selected by {{ package.used_by|join(', ') }}. Those servers will refuse to start until its cars are deselected. Delete anyway?{% else %}Delete {{ package.name }}? Re-adding it means uploading it again.{% endif %}"
+            data-confirm-label="Delete" data-confirm-title="Delete mod">
+        <input type="hidden" name="name" value="{{ package.name }}">
+        <button type="submit" class="btn btn-sm btn-danger" data-testid="delete-package">
+          {{ icon('trash') }}<span>Delete</span></button>
+      </form>
+    </div>
+    </div>
+  </details>
 {% endfor %}
+</details>
+{% endif %}
 </div>
 {% endblock %}

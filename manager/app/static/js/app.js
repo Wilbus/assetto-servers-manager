@@ -208,8 +208,78 @@
     applyCollapse(Array.from(root.querySelectorAll('[data-collapse-key]')));
   }
 
+  // -- section menu --------------------------------------------------------
+  //
+  // The settings page lists its cards beside the form on a wide screen (app.css
+  // decides when). The list is read off the cards, so it is right for each game
+  // and for the AC EVO mode picked, and is rebuilt whenever a swap brings cards.
+
+  const sectionMenu = () => document.querySelector('.section-menu');
+  const sectionCards = () =>
+    Array.from(document.querySelectorAll('#edit-form [data-collapse-key]'));
+  let pickedSection = null;   // just clicked: stays marked until the user scrolls
+
+  function buildSectionMenu() {
+    const menu = sectionMenu();
+    if (!menu) return;
+    menu.replaceChildren(...sectionCards().map(function (card) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.dataset.section = card.dataset.collapseKey;
+      button.textContent = card.querySelector('h2').textContent.trim();
+      return button;
+    }));
+    markSection();
+  }
+
+  // Marks the section being read: the last one whose top is in the upper third of
+  // the window. A short last card never gets that high, hence pickedSection.
+  function markSection() {
+    const menu = sectionMenu();
+    if (!menu || !menu.children.length) return;
+    let current = pickedSection;
+    if (!current) {
+      const cards = sectionCards();
+      const above = cards.filter(
+        (card) => card.getBoundingClientRect().top < window.innerHeight / 3);
+      current = (above.pop() || cards[0]).dataset.collapseKey;
+    }
+    Array.from(menu.children).forEach(function (button) {
+      if (button.dataset.section === current) button.setAttribute('aria-current', 'true');
+      else button.removeAttribute('aria-current');
+    });
+  }
+
+  let marking = false;
+  window.addEventListener('scroll', function () {
+    if (marking) return;
+    marking = true;
+    requestAnimationFrame(function () { marking = false; markSection(); });
+  }, { passive: true });
+  ['wheel', 'touchmove', 'keydown'].forEach(function (type) {
+    window.addEventListener(type, function () { pickedSection = null; }, { passive: true });
+  });
+
+  document.addEventListener('click', function (event) {
+    const button = event.target.closest('.section-menu button');
+    if (!button) return;
+    const key = button.dataset.section;
+    const card = sectionCards().find((one) => one.dataset.collapseKey === key);
+    if (!card) return;
+    if (collapseState[key]) {
+      delete collapseState[key];
+      saveCollapseState();
+      applyCollapse([card]);
+    }
+    pickedSection = key;
+    markSection();
+    const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    card.scrollIntoView({ behavior: still ? 'auto' : 'smooth', block: 'start' });
+  });
+
   loadCollapseState();
   collapseCards(document);
+  buildSectionMenu();
 
   // The toggle is a <button type="button">, so this never submits the form; the
   // form's input/change listeners are what mark it dirty, and a click fires
@@ -234,7 +304,40 @@
     const target = event.detail.target;
     if (!target || !target.querySelector('[data-collapse-key]')) return;
     collapseCards(target.isConnected ? target : document);
+    buildSectionMenu();
   });
+
+  // -- remembered <details> ------------------------------------------------
+  //
+  // The Mods page is rows that open. Which ones are is kept for the tab, as an
+  // action in a row swaps the whole list for a fresh, closed one.
+
+  const OPEN_PREFIX = 'acevo:open:';
+
+  function restoreOpen() {
+    document.querySelectorAll('details[data-remember]').forEach(function (one) {
+      try {
+        const stored = window.sessionStorage.getItem(OPEN_PREFIX + one.dataset.remember);
+        if (stored) one.open = stored === 'open';
+      } catch (e) {
+        // Storage refused: they start as the page has them.
+      }
+    });
+  }
+
+  // Before listening: a <details> that starts open reports that too, and would
+  // overwrite what is stored.
+  restoreOpen();
+  document.addEventListener('htmx:afterSwap', restoreOpen);
+  document.addEventListener('toggle', function (event) {  // it does not bubble
+    const key = event.target.dataset && event.target.dataset.remember;
+    if (!key) return;
+    try {
+      window.sessionStorage.setItem(OPEN_PREFIX + key, event.target.open ? 'open' : 'closed');
+    } catch (e) {
+      // As above.
+    }
+  }, true);
 
   // -- Alpine components ----------------------------------------------------
 

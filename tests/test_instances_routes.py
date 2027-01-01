@@ -22,6 +22,12 @@ from helpers import edit_form, unescaped
 HX = {"HX-Request": "true"}
 
 
+def counts(response) -> list[str]:
+    """The player count of each server on the page, as a reader sees it."""
+    spans = re.findall(r'data-testid="players".*?<span>(.*?)</span>', response.text, re.S)
+    return [re.sub(r"<[^>]+>", "", span) for span in spans]
+
+
 def toasts(response) -> list[dict]:
     trigger = response.headers.get("HX-Trigger")
     return json.loads(trigger)["toast"]["items"] if trigger else []
@@ -622,9 +628,9 @@ def test_status_poll_reports_players(client, services, docker, game_server,
     game_server.clients = 3
     r = client.get("/instances/status", headers=HX)
     assert f'id="status-{instance.id}"' in r.text and 'hx-swap-oob="true"' in r.text
-    assert "3 / 8" in r.text
+    assert counts(r) == ["3 / 8"]
     game_server.clients = 5
-    assert "5 / 8" in client.get(f"/instances/{instance.id}/status").text
+    assert counts(client.get(f"/instances/{instance.id}/status")) == ["5 / 8"]
 
 
 def test_stopped_server_shows_no_count(client, docker, game_server, new_instance) -> None:
@@ -637,7 +643,7 @@ def test_stopped_server_shows_no_count(client, docker, game_server, new_instance
 def test_running_server_that_does_not_answer(client, docker, new_instance) -> None:
     instance = new_instance(http_port=1)  # nothing listens on port 1
     docker.set_state(instance, "running")
-    assert "? / 8" in client.get("/instances/status").text
+    assert counts(client.get("/instances/status")) == ["? / 8"]
 
 
 @pytest.mark.parametrize("body", [b"<html>not json</html>", b'{"clients": "3"}',
@@ -654,7 +660,7 @@ def test_list_page_shows_cards_and_polls(client, docker, game_server,
     docker.set_state(instance, "running")
     game_server.clients = 2
     r = client.get("/")
-    assert "Bob&#39;s server" in r.text and "2 / 8" in r.text
+    assert "Bob&#39;s server" in r.text and "2 / 8" in counts(r)
     assert 'hx-get="/instances/status"' in r.text
     # Confirmation text is plain attribute text, so a quote cannot break it.
     assert 'hx-confirm="Delete Bob&#39;s server?' in r.text
