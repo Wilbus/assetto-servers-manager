@@ -511,10 +511,10 @@ not have survive a save. `MaxPlayerCount` alone is kept elsewhere
 
 The presets (`TRAFFIC_PRESETS`) are the values of every `TrafficDensity` field. The page
 fills them in and nothing stores which was picked: the picker shows the one whose values
-the fields have, or Custom. *Heavy* is the *Rush Hour* preset from a
-track's own traffic kit; the others keep its distances. They were set by measuring, with
-a scripted client on `houston_610_mp` (110 traffic slots, 120 km/h, one player) that
-counted the cars around it, averaged over 90 s or more:
+the fields have, or Custom. *Heavy* is the *Rush Hour* preset from a track's own
+traffic kit; the others keep its distances. They were set by measuring, with a scripted
+client on a highway track (110 traffic slots, 120 km/h, one player) that counted the cars
+around it, averaged over 90 s or more:
 
 | Preset | Going the same way within 200 m, at 160 km/h | At 220 km/h |
 |---|---|---|
@@ -529,7 +529,7 @@ server takes the player for away and adds no more traffic.
 
 Lanes are looked for at `LaneWidthMeters` to the side, within 2 m. That is also how
 oncoming lanes are found, so two-way traffic does nothing on a track whose median is
-wider: on `houston_610_mp` 3 m gave no oncoming cars, and 5.61 m gave 10 within 200 m,
+wider: on that same track 3 m gave no oncoming cars, and 5.61 m gave 10 within 200 m,
 with as many going the same way as before.
 
 It keeps those lanes in `server/cache/`, in a file named after a hash of the track's AI
