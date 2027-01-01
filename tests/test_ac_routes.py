@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
@@ -188,6 +189,43 @@ def test_a_mod_shows_who_uses_it_and_can_be_deleted(client, services, server) ->
     page = unescaped(client.post("/mods/delete", data={"game": "ac", "name": "pack"}))
     assert "Deleted 'pack'" in page and 'data-testid="no-mods"' in page
     assert list(services.settings.ac_mods_dir.iterdir()) == []
+
+
+def mod_sections(client) -> dict[str, str]:
+    """The Mods page's sections, by kind."""
+    page = unescaped(client.get("/mods?game=ac"))
+    parts = re.split(r'data-testid="mods-(cars|tracks|other)"', page)
+    return dict(zip(parts[1::2], parts[2::2]))
+
+
+def test_cars_and_tracks_have_their_own_sections(client, services) -> None:
+    add_ac_mod(services, "a-car", AC_CAR)
+    sections = mod_sections(client)
+    assert 'data-package="a-car"' in sections["cars"]
+    assert "No tracks installed." in sections["tracks"]
+
+    add_ac_mod(services, "a-track", AC_TRACK)
+    sections = mod_sections(client)
+    assert list(sections) == ["cars", "tracks"]
+    assert 'data-package="a-track"' not in sections["cars"]
+    assert 'data-package="a-car"' not in sections["tracks"]
+    assert 'data-package="a-track"' in sections["tracks"]
+    assert "Also has" not in sections["cars"] + sections["tracks"]
+
+
+def test_a_mods_warnings_are_in_the_section_they_are_about(client, services) -> None:
+    add_ac_mod(services, files=AC_TRACK | {"abarth500/data.acd": b"x"})
+    sections = mod_sections(client)
+    assert "abarth500 comes with the game" in sections["cars"]
+    assert "comes with the game" not in sections["tracks"]
+
+
+def test_a_package_left_with_nothing_in_it_can_still_be_deleted(client,
+                                                                services) -> None:
+    (services.settings.ac_mods_dir / "leftover").mkdir(parents=True)
+    sections = mod_sections(client)
+    assert 'data-package="leftover"' in sections["other"]
+    assert 'data-testid="delete-package"' in sections["other"]
 
 
 @pytest.mark.parametrize("name, data, reason", [
